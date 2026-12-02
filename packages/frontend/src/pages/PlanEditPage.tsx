@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { useLocation, useParams, useNavigate } from 'react-router-dom'
 import {
   Typography, Space, Button, Collapse, Table, Tag, Spin, Alert,
-  Modal, Form, Input, InputNumber, Popconfirm, message,
+  Modal, Form, Input, InputNumber, Popconfirm, Select, message,
   Tooltip,
 } from 'antd'
 import {
@@ -49,12 +49,14 @@ type Transaction = {
   tagIds?: string[]
 }
 
-type BudgetTemplate = { name: string | null; amount: string | null }
+type BudgetTemplate = { name: string | null; amount: string | null; defaultAccountId?: string | null }
 
 type Budget = {
   id: string
   name: string | null
   amount: string | null
+  /** Account the budget's remaining amount is taken from in the balance projection; unset inherits the template's */
+  defaultAccountId?: string | null
   planId: string
   templateId: string | null
   template: BudgetTemplate | null
@@ -128,11 +130,12 @@ type TxSaveBody = {
 
 // ─── Budget modal ─────────────────────────────────────────────────────────────
 
-type BudgetSaveBody = { name: string | null; amount: string | null; tagIds?: string[] }
+type BudgetSaveBody = { name: string | null; amount: string | null; defaultAccountId: string | null; tagIds?: string[] }
 
-function BudgetModal({ open, budget, withTags, onOk, onCancel }: {
+function BudgetModal({ open, budget, accounts, withTags, onOk, onCancel }: {
   open: boolean
   budget: Budget | null         // null = add new
+  accounts: Account[]
   withTags: boolean
   onOk: (body: BudgetSaveBody) => Promise<void>
   onCancel: () => void
@@ -141,6 +144,7 @@ function BudgetModal({ open, budget, withTags, onOk, onCancel }: {
   const [saving, setSaving] = useState(false)
   const isInstance = !!(budget?.templateId)
   const tpl = budget?.template ?? null
+  const tplAccount = tpl?.defaultAccountId ? accounts.find((a) => a.id === tpl.defaultAccountId) : undefined
   const tagSel = useTagSelection(
     open && withTags,
     budget && !isTemporaryId(budget.id) ? { type: 'budget', id: budget.id } : undefined,
@@ -154,6 +158,7 @@ function BudgetModal({ open, budget, withTags, onOk, onCancel }: {
       form.setFieldsValue({
         name: budget.name ?? undefined,
         amount: budget.amount != null ? parseFloat(budget.amount) : undefined,
+        defaultAccountId: budget.defaultAccountId ?? undefined,
       })
     }
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -165,6 +170,7 @@ function BudgetModal({ open, budget, withTags, onOk, onCancel }: {
       await onOk({
         name: values.name || null,
         amount: values.amount != null ? String(values.amount) : null,
+        defaultAccountId: values.defaultAccountId ?? null,
         ...(withTags && tagSel.dirty ? { tagIds: tagSel.tagIds } : {}),
       })
     } finally {
@@ -210,6 +216,19 @@ function BudgetModal({ open, budget, withTags, onOk, onCancel }: {
             precision={2}
             suffix="€"
             placeholder={isInstance && tpl?.amount ? `Inherited: ${fmtAmount(tpl.amount)}` : '0.00'}
+          />
+        </Form.Item>
+        <Form.Item
+          name="defaultAccountId"
+          label="Default account"
+          extra="What is left of the envelope is taken from this account in the balance projection. Without one, the budget is not part of the projection."
+        >
+          <Select
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder={isInstance && tplAccount ? `Inherited: ${tplAccount.name}` : 'No account'}
+            options={accounts.filter((a) => ASSET_TYPES.has(a.type)).map((a) => ({ value: a.id, label: a.name }))}
           />
         </Form.Item>
         {withTags && (
@@ -616,8 +635,8 @@ export default function PlanEditPage() {
       }
       for (const budget of plan.budgets) {
         const originalBudget = originalBudgets.get(budget.id)
-        if (originalBudget && !sameSaveBody({ name: budget.name, amount: budget.amount }, { name: originalBudget.name, amount: originalBudget.amount })) {
-          await apiClient.patch(`/api/budgets/${budget.id}`, { name: budget.name, amount: budget.amount })
+        if (originalBudget && !sameSaveBody({ name: budget.name, amount: budget.amount, defaultAccountId: budget.defaultAccountId ?? null }, { name: originalBudget.name, amount: originalBudget.amount, defaultAccountId: originalBudget.defaultAccountId ?? null })) {
+          await apiClient.patch(`/api/budgets/${budget.id}`, { name: budget.name, amount: budget.amount, defaultAccountId: budget.defaultAccountId ?? null })
         }
         if (originalBudget && budget.tagIds) {
           await apiClient.put(`/api/tags/objects/budget/${budget.id}`, { tagIds: budget.tagIds })
@@ -626,7 +645,7 @@ export default function PlanEditPage() {
 
       const budgetIds = new Map<string, string>()
       for (const budget of plan.budgets.filter((candidate) => isTemporaryId(candidate.id))) {
-        const response = await apiClient.post<Budget>('/api/budgets', { name: budget.name, amount: budget.amount, planId: id })
+        const response = await apiClient.post<Budget>('/api/budgets', { name: budget.name, amount: budget.amount, defaultAccountId: budget.defaultAccountId ?? null, planId: id })
         budgetIds.set(budget.id, response.data.id)
         if (budget.tagIds?.length) {
           await apiClient.put(`/api/tags/objects/budget/${response.data.id}`, { tagIds: budget.tagIds })
@@ -823,6 +842,9 @@ export default function PlanEditPage() {
                   label: (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
                       <Text strong style={{ flex: 1 }}>{effectiveBudgetName}</Text>
+                      {(budget.defaultAccountId ?? budget.template?.defaultAccountId) && (
+                        <Tag style={{ margin: 0, fontSize: 11 }}>{accountMap.get((budget.defaultAccountId ?? budget.template?.defaultAccountId)!)?.name ?? 'account'}</Tag>
+                      )}
                       <Text style={{ fontSize: 12, color: budgetTotal < 0 ? '#cf1322' : '#3f8600', fontStyle: amountIsInherited ? 'italic' : undefined }}>
                           {fmtAmount(String(budgetTotal))}
                           {amountIsInherited && ' (inherited)'}
@@ -911,6 +933,7 @@ export default function PlanEditPage() {
       <BudgetModal
         open={budgetModal.open}
         budget={budgetModal.budget}
+        accounts={accounts}
         // Budgets created from a template keep the template's tags
         withTags={plan.isTemplate || !budgetModal.budget?.templateId}
         onOk={saveBudget}

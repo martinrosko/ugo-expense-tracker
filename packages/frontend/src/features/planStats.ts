@@ -107,6 +107,21 @@ export type BudgetStats = {
   expPlanned: number; expActual: number; expReserved: number
 }
 
+/**
+ * What is left of a budget's envelope, negative like an expense: the envelope minus the unplanned spending already booked, kept within the envelope.
+ * Unplanned spending is executed transactions without a due day (ad-hoc), all of the budget's. A completed budget has nothing left.
+ */
+export function budgetRemaining(b: BudgetWithTx, planCompleted = false): number {
+  if (planCompleted || b.statusCode === 3) return 0
+  const fullEnvelope = b.amount ? -Math.abs(parse(b.amount)) : 0
+  const unplannedActual = (b.transactions ?? [])
+    .filter((t) => t.type === 'TRANSACTION' && t.executedOn !== null && !t.dueDateConfig)
+    .reduce((s, t) => s + signedAmount(t, t.amount), 0)
+  const remaining = fullEnvelope - unplannedActual
+  // Can't reserve more than the envelope, can't go below 0
+  return fullEnvelope <= 0 ? Math.max(fullEnvelope, Math.min(0, remaining)) : Math.min(fullEnvelope, Math.max(0, remaining))
+}
+
 export function budgetStats(b: BudgetWithTx, from?: Date, to?: Date, planStartDate?: string | null, planEndDate?: string | null, planCompleted = false): BudgetStats {
   const allTxs = (b.transactions ?? []).filter((t) => t.type === 'TRANSACTION')
   const txs = from && to ? allTxs.filter((t) => inPeriod(t, from, to, planStartDate)) : allTxs
@@ -120,17 +135,7 @@ export function budgetStats(b: BudgetWithTx, from?: Date, to?: Date, planStartDa
   const budgetEnvelope = fullEnvelope * portion
   const planned = budgetEnvelope + txPlannedSum
   // Reserved: remaining budget capacity after unplanned actuals, prorated to the period
-  // Unplanned actuals are executed txs that have no dueDateConfig (ad-hoc spending); all of the budget's, not only those in the viewed period
-  const unplannedActual = allTxs
-    .filter((t) => t.executedOn !== null && !t.dueDateConfig)
-    .reduce((s, t) => s + signedAmount(t, t.amount), 0)
-  let reservation = completed ? 0 : fullEnvelope - unplannedActual // envelope minus what was already spent
-  // Clamp: can't reserve more than the envelope, can't go below 0
-  if (fullEnvelope <= 0) {
-    reservation = Math.max(fullEnvelope, Math.min(0, reservation))
-  } else {
-    reservation = Math.min(fullEnvelope, Math.max(0, reservation))
-  }
+  let reservation = budgetRemaining(b, planCompleted)
   // Prorate the reservation to the remaining active period within the viewing window
   if (reservation !== 0 && planStartDate && planEndDate && from && to) {
     const today = new Date()

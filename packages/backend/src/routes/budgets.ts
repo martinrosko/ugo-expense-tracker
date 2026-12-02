@@ -15,18 +15,21 @@ const txSelect = {
   template: { select: { plannedAmount: true, dueDateConfig: true, fromAccount: { select: ACCOUNT_REF }, toAccount: { select: ACCOUNT_REF } } },
 } as const
 
-// GET /api/budgets?planId=xxx
+// GET /api/budgets?planId=xxx&active=true  (active: budgets of the running and scheduled plans, not of templates)
 budgetsRouter.get('/', async (req: AuthenticatedRequest, res) => {
-  const { planId } = req.query
+  const { planId, active } = req.query
   const userId = req.user!.sub
   const raw = await db.budget.findMany({
     where: {
-      plan: planAccessWhere(userId),
+      plan: {
+        ...planAccessWhere(userId),
+        ...(active === 'true' ? { isTemplate: false, statusCode: { in: [1, 2] } } : {}),
+      },
       ...(planId ? { planId: String(planId) } : {}),
     },
     include: {
       template: { select: { name: true, amount: true, defaultAccountId: true } },
-      plan: { select: { ownerId: true } },
+      plan: { select: { ownerId: true, startDate: true, endDate: true, statusCode: true, isTemplate: true } },
       transactions: { select: txSelect },
     },
   })
@@ -36,6 +39,7 @@ budgetsRouter.get('/', async (req: AuthenticatedRequest, res) => {
     name: b.name ?? template?.name ?? null,
     amount: b.amount ?? template?.amount ?? null,
     defaultAccountId: b.defaultAccountId ?? template?.defaultAccountId ?? null,
+    plan: { startDate: plan.startDate, endDate: plan.endDate, statusCode: plan.statusCode, isTemplate: plan.isTemplate },
     transactions: viewForPlan(transactions, viewer, plan.ownerId, b.id),
   })))
   res.json(budgets)
@@ -89,6 +93,7 @@ budgetsRouter.patch('/:id', async (req: AuthenticatedRequest, res) => {
   })
   if (!existing) { res.status(404).json({ error: 'Not found' }); return }
   const { name, amount, defaultAccountId, templateId } = req.body
+  if (!(await canUseAccounts(db, req.user!.sub, [defaultAccountId]))) { res.status(403).json({ error: 'Forbidden' }); return }
   const budget = await db.budget.update({
     where: { id },
     data: { name, amount, defaultAccountId, templateId },

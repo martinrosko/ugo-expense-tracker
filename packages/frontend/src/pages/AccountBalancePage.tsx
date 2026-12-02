@@ -28,6 +28,7 @@ import {
   ReferenceDot,
 } from 'recharts'
 import { computePlannedOn } from '../features/helpers'
+import { budgetRemaining, type BudgetWithTx } from '../features/planStats'
 
 dayjs.extend(isoWeek)
 
@@ -55,6 +56,10 @@ type Tx = {
 }
 
 type ChartGroup = 'day' | 'week' | 'month'
+type ProjectedBudget = BudgetWithTx & {
+  defaultAccountId: string | null
+  plan?: { startDate: string | null; endDate: string | null; statusCode: number }
+}
 type DisplayRange = '6m' | '1y' | '2y' | 'all' | 'custom'
 type FutureHorizon = '1m' | '3m' | '6m' | '1y' | '2y'
 
@@ -140,6 +145,7 @@ function buildChartData(
   fromBucket: string | null,
   toBucket: string,
   horizonDateStr: string,
+  budgets: ProjectedBudget[],
 ): { data: Record<string, unknown>[]; todayLabel: string; lines: LineDescriptor[]; markers: Marker[] } {
   if (accountData.length === 0) return { data: [], todayLabel: '', lines: [], markers: [] }
 
@@ -199,6 +205,21 @@ function buildChartData(
         planDeltas.set(k, (planDeltas.get(k) ?? 0) + signed)
       }
     }
+    // What is left of the envelopes of budgets that use this account, spread evenly over the days left in their plan
+    for (const b of budgets) {
+      const plan = b.plan
+      if (b.defaultAccountId !== account.id || !plan?.startDate || !plan.endDate) continue
+      const remaining = budgetRemaining(b, plan.statusCode === 3)
+      if (remaining === 0) continue
+      const planStart = dayjs(plan.startDate.slice(0, 10))
+      const from = planStart.isAfter(dayjs(today)) ? planStart : dayjs(today)
+      const days = dayjs(plan.endDate.slice(0, 10)).diff(from, 'day') + 1
+      for (let i = 0; i < days; i++) {
+        const k = bucketKeyFn(from.add(i, 'day').toDate(), groupBy)
+        allBucketKeys.add(k)
+        planDeltas.set(k, (planDeltas.get(k) ?? 0) + remaining / days)
+      }
+    }
     return { account, initBal, execDeltas, planDeltas, moves, cps }
   })
 
@@ -218,6 +239,8 @@ function buildChartData(
 
   const data: Record<string, unknown>[] = []
   const markers: Marker[] = []
+  // The projected line starts here, so it leaves the actual line instead of beginning with a gap
+  const projectionStart = sortedKeys.filter((k) => k < todayBucket).at(-1)
 
   for (const key of sortedKeys) {
     // 1. Actual balances (executed txs and reconciliations, past only)
@@ -258,12 +281,15 @@ function buildChartData(
       if (key >= todayBucket && projCumul) {
         point[`${account.id}_p`] = Math.round(projCumul[i] * 100) / 100
         totalProjected += projCumul[i]
+      } else if (key === projectionStart) {
+        point[`${account.id}_p`] = Math.round(actualCumul[i] * 100) / 100
+        totalProjected += actualCumul[i]
       }
     })
 
     if (showTotal && accountData.length > 1) {
       if (key <= todayBucket) point['__total_a'] = Math.round(totalActual * 100) / 100
-      if (key >= todayBucket && projCumul) point['__total_p'] = Math.round(totalProjected * 100) / 100
+      if ((key >= todayBucket && projCumul) || key === projectionStart) point['__total_p'] = Math.round(totalProjected * 100) / 100
     }
 
     accountSeries.forEach(({ account, cps }, i) => {
@@ -305,6 +331,12 @@ export default function AccountBalancePage() {
   const [customRange, setCustomRange] = useState<[Dayjs, Dayjs] | null>(null)
   const [futureHorizon, setFutureHorizon] = useState<FutureHorizon>('6m')
   const [showTotal, setShowTotal] = useState(true)
+  const [budgets, setBudgets] = useState<ProjectedBudget[]>([])
+
+  // Budgets of running and scheduled plans; those with a default account feed the projection
+  useEffect(() => {
+    apiClient.get<ProjectedBudget[]>('/api/budgets', { params: { active: 'true' } }).then((r) => setBudgets(r.data)).catch(() => {})
+  }, [])
 
   // Fetch accounts once, pre-select all asset accounts
   useEffect(() => {
@@ -366,8 +398,8 @@ export default function AccountBalancePage() {
   }, [displayRange, customRange, futureHorizon])
 
   const { data, todayLabel, lines, markers } = useMemo(
-    () => buildChartData(accountData, groupBy, showTotal, fromBucket, toBucket, horizonDateStr),
-    [accountData, groupBy, showTotal, fromBucket, toBucket, horizonDateStr]
+    () => buildChartData(accountData, groupBy, showTotal, fromBucket, toBucket, horizonDateStr, budgets),
+    [accountData, groupBy, showTotal, fromBucket, toBucket, horizonDateStr, budgets]
   )
 
   return (
@@ -468,7 +500,7 @@ export default function AccountBalancePage() {
             <Col>
               <Space size={4}>
                 <svg width="24" height="4"><line x1="0" y1="2" x2="24" y2="2" stroke="#888" strokeWidth="1.5" strokeDasharray="5 3" /></svg>
-                <Text type="secondary" style={{ fontSize: 12 }}>Projected (from scheduled plans)</Text>
+                <Text type="secondary" style={{ fontSize: 12 }}>Projected to the end of the period (from scheduled plans)</Text>
               </Space>
             </Col>
             <Col>
