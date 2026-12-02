@@ -4,7 +4,7 @@ import dayjs, { type Dayjs } from 'dayjs'
 import apiClient from '../api/apiClient'
 import { apiError } from '../features/planTransactions'
 import { usePlanTxActions } from '../features/usePlanTxActions'
-import { actionContext, toRow, type ApiTx } from '../features/executedTxRows'
+import { actionContext, ticketAccountNote, toRow, type ApiTx } from '../features/executedTxRows'
 import ExecutedTransactionsTable from './ExecutedTransactionsTable'
 
 /** Linked to a bank ticket of another calendar day than its own execution date */
@@ -12,9 +12,10 @@ const dayDiffers = (t: ApiTx) => !!t.bankTicket && !!t.executedOn && dayjs(t.exe
 
 /**
  * Executed transactions of a bank account (within a date range) that need attention:
- * without a linked bank ticket, or executed on another day than their ticket.
+ * without a linked bank ticket, executed on another day than their ticket,
+ * or whose accounts differ from the account of their ticket.
  */
-export default function TransactionsTicketCheck({ accountId, range, check }: { accountId?: string; range: [Dayjs, Dayjs] | null; check: 'noTicket' | 'dateMismatch' }) {
+export default function TransactionsTicketCheck({ accountId, range, check }: { accountId?: string; range: [Dayjs, Dayjs] | null; check: 'noTicket' | 'dateMismatch' | 'accountMismatch' }) {
   const [txs, setTxs] = useState<ApiTx[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -33,15 +34,17 @@ export default function TransactionsTicketCheck({ accountId, range, check }: { a
     if (fetchKey !== lastFetchKey.current) setLoading(true)
     lastFetchKey.current = fetchKey
     setError(null)
-    apiClient.get<ApiTx[]>('/api/transactions', { params: { executed: 'true', ...(check === 'noTicket' ? { unmatched: 'true' } : {}), accountId, from, to } })
-      .then((res) => { if (!cancelled) setTxs(check === 'noTicket' ? res.data : res.data.filter(dayDiffers)) })
+    // The account check looks at the tickets of the account, not at the accounts of the transactions
+    const params = { executed: 'true', ...(check === 'noTicket' ? { unmatched: 'true' } : {}), ...(check === 'accountMismatch' ? { ticketAccountId: accountId } : { accountId }), from, to }
+    apiClient.get<ApiTx[]>('/api/transactions', { params })
+      .then((res) => { if (!cancelled) setTxs(check === 'noTicket' ? res.data : res.data.filter(check === 'dateMismatch' ? dayDiffers : (t) => ticketAccountNote(t) !== null)) })
       .catch((err) => { if (!cancelled) setError(apiError(err, 'Failed to load transactions')) })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [accountId, from, to, check, reloadKey])
 
   const byId = useMemo(() => new Map(txs.map((t) => [t.id, t])), [txs])
-  const rows = useMemo(() => txs.map(toRow), [txs])
+  const rows = useMemo(() => txs.map((t) => ({ ...toRow(t), ticketAccountNote: ticketAccountNote(t) })), [txs])
 
   if (!accountId) return <Alert type="info" showIcon title="Select a bank account." />
   if (loading) return <div style={{ textAlign: 'center', padding: 48 }}><Spin /></div>
@@ -56,7 +59,11 @@ export default function TransactionsTicketCheck({ accountId, range, check }: { a
         defaultPageSize={50}
         pageSizeOptions={[20, 50, 100, 200]}
         resetKey={`${accountId}|${from}|${to}|${check}`}
-        emptyText={check === 'noTicket' ? 'Every executed transaction in this range has a bank ticket.' : 'Every transaction in this range was executed on the day of its bank ticket.'}
+        emptyText={check === 'noTicket'
+          ? 'Every executed transaction in this range has a bank ticket.'
+          : check === 'dateMismatch'
+            ? 'Every transaction in this range was executed on the day of its bank ticket.'
+            : 'Every transaction in this range has the account of its bank ticket.'}
         actionsFor={(row) => {
           const ctx = byId.has(row.id) ? actionContext(byId.get(row.id)!) : null
           return ctx ? actionsFor(ctx) : []

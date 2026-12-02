@@ -5,6 +5,7 @@ import dayjs, { type Dayjs } from 'dayjs'
 import apiClient from '../api/apiClient'
 import { TagsField } from './TagPicker'
 import PartnerTagsModal, { partnerLabelRender } from './PartnerTagsModal'
+import { apiError } from '../features/planTransactions'
 
 const { Text } = Typography
 
@@ -24,6 +25,16 @@ type BankTicketInfo = {
   variableSymbol: string | null
   constantSymbol: string | null
   specificSymbol: string | null
+}
+
+type TicketCandidate = {
+  id: string
+  amount: string
+  executedOn: string
+  partnerName: string | null
+  reference: string | null
+  accountName: string
+  days: number
 }
 
 /** The part of a transaction the dialog needs; template values are used as fallback for the due day. */
@@ -97,7 +108,7 @@ const MONTH_OPTIONS = [
  * Add/edit a planned transaction ('plan') or log it as executed ('execute').
  * Execute mode asks for the execution date instead of the due day; with tx = null it logs an unplanned transaction.
  */
-export default function TransactionModal({ open, tx, accounts, planIntervalType, mode = 'plan', budgets, budgetLocked, plans, planId, onPlanChange, initialBudgetId, extra, resetKey, title, okText, okDisabled, editTags, initialTagIds, tagDefaults, onPartnerCreated, onPartnerRenamed, bankTicketControls, onBankTicketUnlinked, onOk, onCancel }: {
+export default function TransactionModal({ open, tx, accounts, planIntervalType, mode = 'plan', budgets, budgetLocked, plans, planId, onPlanChange, initialBudgetId, extra, resetKey, title, okText, okDisabled, editTags, initialTagIds, tagDefaults, onPartnerCreated, onPartnerRenamed, bankTicketControls, onBankTicketUnlinked, onBankTicketLinked, onOk, onCancel }: {
   open: boolean
   tx: TxModalTx | null
   accounts: AccountRef[]
@@ -137,6 +148,7 @@ export default function TransactionModal({ open, tx, accounts, planIntervalType,
   /** Shows the linked bank ticket of an existing transaction with a button to unlink it */
   bankTicketControls?: boolean
   onBankTicketUnlinked?: () => void
+  onBankTicketLinked?: () => void
 }) {
   const { message } = AntApp.useApp()
   const [form] = Form.useForm()
@@ -164,9 +176,14 @@ export default function TransactionModal({ open, tx, accounts, planIntervalType,
   // undefined while loading
   const [bankTicket, setBankTicket] = useState<BankTicketInfo | null | undefined>(undefined)
   const [unlinking, setUnlinking] = useState(false)
+  // Unlinked tickets that fit the transaction, once searched for
+  const [candidates, setCandidates] = useState<TicketCandidate[] | null>(null)
+  const [finding, setFinding] = useState(false)
+  const [linkingId, setLinkingId] = useState<string | null>(null)
 
   useEffect(() => {
     setBankTicket(undefined)
+    setCandidates(null)
     if (!open || !bankTicketControls || !txId) return
     let cancelled = false
     apiClient.get<{ bankTicket?: BankTicketInfo | null }>(`/api/transactions/${txId}`)
@@ -174,6 +191,35 @@ export default function TransactionModal({ open, tx, accounts, planIntervalType,
       .catch(() => { if (!cancelled) setBankTicket(null) })
     return () => { cancelled = true }
   }, [open, txId, bankTicketControls, resetKey])
+
+  async function findTicket() {
+    setFinding(true)
+    try {
+      const res = await apiClient.get<TicketCandidate[]>(`/api/transactions/${txId}/ticket-candidates`)
+      setCandidates(res.data)
+      if (res.data.length === 0) message.info('No unlinked bank ticket fits this transaction.')
+    } catch (err) {
+      message.error(apiError(err, 'Failed to search for bank tickets'))
+    } finally {
+      setFinding(false)
+    }
+  }
+
+  async function linkTicket(candidate: TicketCandidate) {
+    setLinkingId(candidate.id)
+    try {
+      await apiClient.post(`/api/transactions/${txId}/link-bank-ticket`, { ticketId: candidate.id })
+      const res = await apiClient.get<{ bankTicket?: BankTicketInfo | null }>(`/api/transactions/${txId}`)
+      setBankTicket(res.data.bankTicket ?? null)
+      setCandidates(null)
+      message.success('Bank ticket linked')
+      onBankTicketLinked?.()
+    } catch (err) {
+      message.error(apiError(err, 'Failed to link bank ticket'))
+    } finally {
+      setLinkingId(null)
+    }
+  }
 
   async function unlinkBankTicket() {
     setUnlinking(true)
@@ -523,14 +569,40 @@ export default function TransactionModal({ open, tx, accounts, planIntervalType,
           </>
         )}
 
-        {bankTicket !== undefined && (
+        {bankTicket === null && (
+          <div style={{ border: '1px solid #f0f0f0', borderRadius: 6, padding: '6px 12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Text strong style={{ flex: 1 }}>Bank ticket<Text type="secondary" style={{ fontWeight: 'normal' }}> - none linked</Text></Text>
+              <Button size="small" loading={finding} onClick={() => void findTicket()}>Find matching ticket</Button>
+            </div>
+            {candidates && candidates.length > 0 && (
+              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {candidates.map((c, i) => (
+                  <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ flex: 1, minWidth: 0, fontSize: 12 }}>
+                      <div>
+                        {i === 0 && <Tag color="green" style={{ marginInlineEnd: 4 }}>Best match</Tag>}
+                        {new Date(c.executedOn).toLocaleDateString('sk-SK')} · {Number(c.amount).toFixed(2)} € · {c.partnerName ?? '—'}
+                      </div>
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        {c.accountName}{c.reference ? ` · ${c.reference}` : ''} · {c.days === 0 ? 'same day' : `${c.days} day${c.days === 1 ? '' : 's'} apart`}
+                      </Text>
+                    </div>
+                    <Button size="small" type={i === 0 ? 'primary' : 'default'} loading={linkingId === c.id} disabled={linkingId !== null && linkingId !== c.id} onClick={() => void linkTicket(c)}>Link</Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {bankTicket && (
             <Collapse
               size="small"
               items={[{
                 key: 'ticket',
-                label: <Text strong>Bank ticket{bankTicket ? '' : <Text type="secondary" style={{ fontWeight: 'normal' }}> - none linked</Text>}</Text>,
-                collapsible: bankTicket ? undefined : 'disabled',
-                extra: bankTicket && (
+                label: <Text strong>Bank ticket</Text>,
+                extra: (
                   <span onClick={(e) => e.stopPropagation()}>
                     <Popconfirm
                       title="Unlink the bank ticket?"
@@ -543,7 +615,7 @@ export default function TransactionModal({ open, tx, accounts, planIntervalType,
                     </Popconfirm>
                   </span>
                 ),
-                children: bankTicket && <Descriptions size="small" column={1} items={[
+                children: <Descriptions size="small" column={1} items={[
                 { key: 'date', label: 'Date', children: new Date(bankTicket.executedOn).toLocaleDateString('sk-SK') },
                 { key: 'amount', label: 'Amount', children: `${Number(bankTicket.amount).toFixed(2)} \u20ac` },
                 ...([

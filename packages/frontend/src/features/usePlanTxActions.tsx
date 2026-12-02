@@ -224,7 +224,7 @@ export function usePlanTxActions(onChanged: () => void | Promise<unknown>) {
         tx={executedTarget ? modalTx(executedTarget.tx, executedTarget.tx.amount) : null}
         accounts={executedTarget?.accounts ?? []} planIntervalType={executedTarget?.plan.intervalType ?? 'ONE_TIME'}
         title="Edit Executed Transaction" okText="Save" onOk={submitEditExecuted} onCancel={close} onPartnerCreated={addPartner}
-        bankTicketControls onBankTicketUnlinked={() => void onChanged()}
+        bankTicketControls onBankTicketUnlinked={() => void onChanged()} onBankTicketLinked={() => void onChanged()}
         plans={executedTarget?.move?.plans} planId={executedTarget?.move?.planId} onPlanChange={changeMovePlan}
         budgets={executedTarget?.move?.budgets}
       />

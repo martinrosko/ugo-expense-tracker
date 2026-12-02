@@ -25,6 +25,7 @@ import {
   Tooltip as RTooltip,
   Legend,
   ReferenceLine,
+  ReferenceDot,
 } from 'recharts'
 import { computePlannedOn } from '../features/helpers'
 
@@ -37,16 +38,20 @@ const { RangePicker } = DatePicker
 
 type FullAccount = { id: string; name: string; type: string; initialBalance: string | null, isDefault: boolean }
 
+type PlanRef = { id: string; name: string; startDate: string | null; endDate: string | null; statusCode: number }
+
 type Tx = {
   id: string
   amount: string | null
+  /** Of planned transactions the amount comes from here (or their template) */
+  plannedAmount: string | null
   executedOn: string | null
   plannedOn: string | null
   dueDateConfig: string | null
   fromAccount?: { id: string; name: string; type: string } | null
   toAccount?: { id: string; name: string; type: string } | null
-  budget?: { id: string; name: string; plan: { id: string; name: string; startDate: string; endDate: string } } | null
-  plan?: { id: string; name: string; startDate: string; endDate: string } | null
+  budget?: { id: string; name: string; plan: PlanRef } | null
+  plan?: PlanRef | null
 }
 
 type ChartGroup = 'day' | 'week' | 'month'
@@ -115,16 +120,28 @@ function getDisplayBuckets(
 // ─── Chart data builder ───────────────────────────────────────────────────────
 
 type LineDescriptor = { key: string; label: string; color: string; dashed: boolean }
+type Marker = { label: string; color: string; y: number }
+
+/** Last millisecond of the bucket, in local time */
+function bucketEndMs(key: string, g: ChartGroup): number {
+  if (g === 'day') return dayjs(key).endOf('day').valueOf()
+  if (g === 'week') {
+    const [yr, w] = key.split('-W').map(Number)
+    // Week 1 is the one containing 4 January
+    return dayjs(`${yr}-01-04`).isoWeekday(1).add(w - 1, 'week').add(6, 'day').endOf('day').valueOf()
+  }
+  return dayjs(`${key}-01`).endOf('month').valueOf()
+}
 
 function buildChartData(
-  accountData: Array<{ account: FullAccount; txs: Tx[] }>,
+  accountData: Array<{ account: FullAccount; txs: Tx[]; checkpoints: Tx[] }>,
   groupBy: ChartGroup,
   showTotal: boolean,
   fromBucket: string | null,
   toBucket: string,
   horizonDateStr: string,
-): { data: Record<string, unknown>[]; todayLabel: string; lines: LineDescriptor[] } {
-  if (accountData.length === 0) return { data: [], todayLabel: '', lines: [] }
+): { data: Record<string, unknown>[]; todayLabel: string; lines: LineDescriptor[]; markers: Marker[] } {
+  if (accountData.length === 0) return { data: [], todayLabel: '', lines: [], markers: [] }
 
   const today = toLocalDateStr(new Date())
   const todayBucket = bucketKeyFn(today, groupBy)
@@ -141,13 +158,22 @@ function buildChartData(
     cur = groupBy === 'day' ? cur.add(1, 'day') : groupBy === 'week' ? cur.add(1, 'week') : cur.add(1, 'month')
   }
 
-  const accountSeries = accountData.map(({ account, txs }) => {
+  const accountSeries = accountData.map(({ account, txs, checkpoints }) => {
     const initBal = parseFloat(account.initialBalance ?? '0') || 0
     const execDeltas = new Map<string, number>()
     const planDeltas = new Map<string, number>()
-
+    const moves: { on: number; delta: number }[] = []
+    // A reconciliation is the bank balance at the end of its day (stored as UTC end of day); it replaces everything tracked up to then
+    const cps = checkpoints
+      .filter((c) => c.executedOn)
+      .map((c) => {
+        const day = c.executedOn!.slice(0, 10)
+        return { on: Date.parse(c.executedOn!), day, dayEnd: dayjs(day).endOf('day').valueOf(), observed: parseFloat(c.amount ?? '0') || 0, bucket: bucketKeyFn(day, groupBy) }
+      })
+      .sort((a, b) => a.on - b.on)
+    for (const c of cps) allBucketKeys.add(c.bucket)
     for (const tx of txs) {
-      const amt = parseFloat(tx.amount ?? '0') || 0
+      const amt = parseFloat((tx.executedOn ? tx.amount : tx.plannedAmount) ?? '0') || 0
       // Determine signed delta relative to this account
       const signed =
         tx.toAccount?.id === account.id ? Math.abs(amt) :    // inflow  → +
@@ -158,38 +184,47 @@ function buildChartData(
         const k = bucketKeyFn(tx.executedOn, groupBy)
         allBucketKeys.add(k)
         execDeltas.set(k, (execDeltas.get(k) ?? 0) + signed)
-      } else { 
-        if (tx.plannedOn || tx.dueDateConfig) {
-            const planStartDate = tx.plan ? tx.plan.startDate : tx.budget?.plan ? tx.budget.plan.startDate : null;
-            const plannedOn = computePlannedOn(tx.dueDateConfig, planStartDate) ?? tx.plannedOn;
-            if (plannedOn === null) continue
-            const k = bucketKeyFn(plannedOn, groupBy)
-            if (k > todayBucket) {
-            // Only future planned transactions contribute to projection
-            allBucketKeys.add(k)
-            planDeltas.set(k, (planDeltas.get(k) ?? 0) + signed)
-          }
-        } else {
-            console.log("checkpoint");
-        }
+        moves.push({ on: Date.parse(tx.executedOn), delta: signed })
+      } else {
+        const plan = tx.plan ?? tx.budget?.plan
+        // Rows of plan templates, drafts and cancelled plans are not expected to happen
+        if (!plan?.startDate || (plan.statusCode !== 1 && plan.statusCode !== 2 && plan.statusCode !== 3)) continue
+        const due = computePlannedOn(tx.dueDateConfig, plan.startDate) ?? (tx.plannedOn ? new Date(tx.plannedOn) : null)
+        if (!due || isNaN(due.getTime())) continue
+        // A pending one of an active plan whose day has passed is still expected, so it lands today
+        const overdue = bucketKeyFn(due, 'day') < today
+        if (overdue && plan.statusCode !== 1) continue
+        const k = overdue ? todayBucket : bucketKeyFn(due, groupBy)
+        allBucketKeys.add(k)
+        planDeltas.set(k, (planDeltas.get(k) ?? 0) + signed)
       }
     }
-    return { account, initBal, execDeltas, planDeltas }
+    return { account, initBal, execDeltas, planDeltas, moves, cps }
   })
 
   const sortedKeys = [...allBucketKeys].sort()
+
+  // Balance at the end of a bucket: the latest reconciliation at or before it, then the movements after that
+  const balanceAt = (s: (typeof accountSeries)[number], cutoff: number) => {
+    const base = s.cps.filter((c) => c.dayEnd <= cutoff).at(-1)
+    let balance = base ? base.observed : s.initBal
+    for (const m of s.moves) if ((!base || m.on > base.on) && m.on <= cutoff) balance += m.delta
+    return balance
+  }
 
   // Running cumulative balances
   const actualCumul = accountSeries.map((s) => s.initBal)
   let projCumul: number[] | null = null
 
   const data: Record<string, unknown>[] = []
+  const markers: Marker[] = []
 
   for (const key of sortedKeys) {
-    // 1. Update actual cumulatives (executed txs, past only)
+    // 1. Actual balances (executed txs and reconciliations, past only)
     if (key <= todayBucket) {
-      accountSeries.forEach(({ execDeltas }, i) => {
-        actualCumul[i] += execDeltas.get(key) ?? 0
+      const cutoff = bucketEndMs(key, groupBy)
+      accountSeries.forEach((s, i) => {
+        actualCumul[i] = balanceAt(s, cutoff)
       })
     }
 
@@ -231,6 +266,12 @@ function buildChartData(
       if (key >= todayBucket && projCumul) point['__total_p'] = Math.round(totalProjected * 100) / 100
     }
 
+    accountSeries.forEach(({ account, cps }, i) => {
+      if (cps.some((c) => c.bucket === key)) {
+        markers.push({ label, color: LINE_COLORS[i % LINE_COLORS.length], y: point[`${account.id}_a`] as number })
+      }
+    })
+
     data.push(point)
   }
 
@@ -246,7 +287,7 @@ function buildChartData(
     lines.push({ key: '__total_p', label: 'Total (projected)', color: TOTAL_COLOR, dashed: true })
   }
 
-  return { data, todayLabel: bucketLabelFn(todayBucket, groupBy), lines }
+  return { data, todayLabel: bucketLabelFn(todayBucket, groupBy), lines, markers }
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
@@ -255,6 +296,7 @@ export default function AccountBalancePage() {
   const [accounts, setAccounts] = useState<FullAccount[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [txsByAccount, setTxsByAccount] = useState<Map<string, Tx[]>>(new Map())
+  const [checkpointsByAccount, setCheckpointsByAccount] = useState<Map<string, Tx[]>>(new Map())
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -275,17 +317,21 @@ export default function AccountBalancePage() {
 
   // Fetch all transactions for each selected account (no date filter — needed for accurate running balance)
   const fetchTxs = useCallback(async () => {
-    if (selectedIds.length === 0) { setTxsByAccount(new Map()); return }
+    if (selectedIds.length === 0) { setTxsByAccount(new Map()); setCheckpointsByAccount(new Map()); return }
     setLoading(true)
     setError(null)
     try {
       const results = await Promise.all(
         selectedIds.map(async (id) => {
-          const res = await apiClient.get<Tx[]>('/api/transactions', { params: { accountId: id, isTemplate: 'false' } })
-          return [id, res.data] as [string, Tx[]]
+          const [txs, checkpoints] = await Promise.all([
+            apiClient.get<Tx[]>('/api/transactions', { params: { accountId: id, isTemplate: 'false' } }),
+            apiClient.get<Tx[]>('/api/transactions', { params: { accountId: id, type: 'BALANCE' } }),
+          ])
+          return { id, txs: txs.data, checkpoints: checkpoints.data }
         })
       )
-      setTxsByAccount(new Map(results))
+      setTxsByAccount(new Map(results.map((r) => [r.id, r.txs])))
+      setCheckpointsByAccount(new Map(results.map((r) => [r.id, r.checkpoints])))
     } catch (err: unknown) {
       const e = err as { response?: { data?: { message?: string } }; message?: string }
       setError(e?.response?.data?.message ?? e?.message ?? 'Failed to load')
@@ -301,10 +347,10 @@ export default function AccountBalancePage() {
       .map((id) => {
         const account = accounts.find((a) => a.id === id)
         if (!account) return null
-        return { account, txs: txsByAccount.get(id) ?? [] }
+        return { account, txs: txsByAccount.get(id) ?? [], checkpoints: checkpointsByAccount.get(id) ?? [] }
       })
-      .filter(Boolean) as Array<{ account: FullAccount; txs: Tx[] }>,
-    [selectedIds, accounts, txsByAccount]
+      .filter(Boolean) as Array<{ account: FullAccount; txs: Tx[]; checkpoints: Tx[] }>,
+    [selectedIds, accounts, txsByAccount, checkpointsByAccount]
   )
 
   const { fromBucket, toBucket } = useMemo(
@@ -319,7 +365,7 @@ export default function AccountBalancePage() {
     return dayjs().add(FUTURE_HORIZON_MONTHS[futureHorizon], 'month').format('YYYY-MM-DD')
   }, [displayRange, customRange, futureHorizon])
 
-  const { data, todayLabel, lines } = useMemo(
+  const { data, todayLabel, lines, markers } = useMemo(
     () => buildChartData(accountData, groupBy, showTotal, fromBucket, toBucket, horizonDateStr),
     [accountData, groupBy, showTotal, fromBucket, toBucket, horizonDateStr]
   )
@@ -425,6 +471,12 @@ export default function AccountBalancePage() {
                 <Text type="secondary" style={{ fontSize: 12 }}>Projected (from scheduled plans)</Text>
               </Space>
             </Col>
+            <Col>
+              <Space size={4}>
+                <svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="#888" stroke="#fff" strokeWidth="1.5" /></svg>
+                <Text type="secondary" style={{ fontSize: 12 }}>Reconciled with bank balance</Text>
+              </Space>
+            </Col>
           </Row>
 
           <ResponsiveContainer width="100%" height={420}>
@@ -442,6 +494,9 @@ export default function AccountBalancePage() {
                 label={{ value: 'Today', position: 'insideTopRight', fontSize: 10, fill: '#666' }}
               />
               <ReferenceLine y={0} stroke="#ddd" />
+              {markers.map((m, i) => (
+                <ReferenceDot key={i} x={m.label} y={m.y} r={5} fill={m.color} stroke="#fff" strokeWidth={1.5} />
+              ))}
               {lines.map(({ key, label, color, dashed }) => (
                 <Line
                   key={key}

@@ -318,6 +318,10 @@ function BudgetTable({ budgets, directTxs, scheduled, from, to, planStartDate, p
   const plus = (a: Amt, b: Amt): Amt => ({ total: a.total + b.total, inc: a.inc + b.inc, exp: a.exp + b.exp })
 
   const txAmount = (tx: TxSummary, raw: string | null) => {
+    // A transfer between own accounts is not counted in totals, but its amount is still shown
+    if (txKind(tx) === 'transfer') {
+      return <Tooltip title="Transfer between own accounts, not counted in totals"><span style={{ ...SMALL, color: '#8c8c8c' }}>{fmt(Math.abs(parse(raw)))}</span></Tooltip>
+    }
     if (splitView) {
       const { inc, exp } = txSplit(tx, raw)
       return <span style={SMALL}><SplitAmount inc={inc} exp={exp} /></span>

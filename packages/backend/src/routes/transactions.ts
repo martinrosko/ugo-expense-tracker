@@ -5,7 +5,7 @@ import type { AuthenticatedRequest } from '../middleware/auth.js'
 import { isTemplateTransaction, propagateTransactionCreated, removeTemplateTransaction } from '../services/templateSync.js'
 import { replaceObjectTags } from '../services/tagObjects.js'
 import {
-  accountAccessWhere, canSeeDetails, canUseAccounts, loadViewer, planAccess, planAccessWhere, redactTransaction,
+  accountAccessWhere, ASSET_TYPES, canSeeDetails, canUseAccounts, loadViewer, planAccess, planAccessWhere, redactTransaction,
   txMutateWhere, txReadWhere, viewForList, type PlanAccess,
 } from '../services/access.js'
 
@@ -13,6 +13,17 @@ export const transactionsRouter = Router()
 
 const ACCOUNT_REF = { id: true, name: true, type: true } as const
 const planRefs = { select: { ownerId: true } } as const
+
+// Accounts not overridden on the transaction come from its template
+const fromIs = (id: string): Prisma.TransactionWhereInput => ({ OR: [{ fromAccountId: id }, { fromAccountId: null, template: { fromAccountId: id } }] })
+const toIs = (id: string): Prisma.TransactionWhereInput => ({ OR: [{ toAccountId: id }, { toAccountId: null, template: { toAccountId: id } }] })
+
+/** Transactions of an account, optionally only those paid from it or to it, and optionally only against one other account. */
+function accountWhere(id: string, side: unknown, other: string | null): Prisma.TransactionWhereInput {
+  const out = other ? { AND: [fromIs(id), toIs(other)] } : fromIs(id)
+  const into = other ? { AND: [toIs(id), fromIs(other)] } : toIs(id)
+  return { OR: side === 'from' ? [out] : side === 'to' ? [into] : [out, into] }
+}
 
 // Makes the transaction's tags equal to tagIds; a missing tagIds leaves them untouched
 const replaceTags = (client: Prisma.TransactionClient, transactionId: string, ownerId: string, tagIds: unknown) =>
@@ -56,15 +67,17 @@ async function loadTransaction(id: string, userId: string, mutate: boolean) {
   return { row, planOwnerId }
 }
 
-// GET /api/transactions?budgetId=xxx&planId=xxx&unmatched=true&from=YYYY-MM-DD&to=YYYY-MM-DD&executed=true
+// GET /api/transactions?budgetId=xxx&planId=xxx&unmatched=true&from=YYYY-MM-DD&to=YYYY-MM-DD&executed=true&type=BALANCE&ticketAccountId=xxx&accountId=xxx&accountSide=from|to&otherAccountId=xxx
 transactionsRouter.get('/', async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.sub
-  const { budgetId, planId, unmatched, from, to, executed, accountId, isTemplate } = req.query
+  const { budgetId, planId, unmatched, from, to, executed, accountId, accountSide, otherAccountId, ticketAccountId, isTemplate, type } = req.query
   const fromDate = from ? new Date(String(from).slice(0, 10)) : null
   const toDate = to ? new Date(String(to).slice(0, 10) + 'T23:59:59') : null
   const raw = await db.transaction.findMany({
     where: {
       ...txReadWhere(userId),
+      // Balance reconciliations are not spending; they are only listed on request
+      type: type === 'BALANCE' ? 'BALANCE' : 'TRANSACTION',
       // Separate AND entries so the OR clauses don't overwrite each other or the access filter
       AND: [
         // A template plan or budget also matches everything of its instances
@@ -73,14 +86,11 @@ transactionsRouter.get('/', async (req: AuthenticatedRequest, res) => {
           { planId: String(planId) }, { budget: { planId: String(planId) } },
           { plan: { templateId: String(planId) } }, { budget: { plan: { templateId: String(planId) } } },
         ] }] : []),
-        // Accounts not overridden on the transaction come from its template
-        ...(accountId ? [{ OR: [
-          { fromAccountId: String(accountId) }, { toAccountId: String(accountId) },
-          { fromAccountId: null, template: { fromAccountId: String(accountId) } },
-          { toAccountId: null, template: { toAccountId: String(accountId) } },
-        ] }] : []),
+        ...(accountId ? [accountWhere(String(accountId), accountSide, otherAccountId ? String(otherAccountId) : null)] : []),
         // The second ticket of a movement counts as a ticket of its account
         ...(unmatched === 'true' && accountId ? [{ pairedTickets: { none: { accountId: String(accountId) } } }] : []),
+        // Linked to a bank ticket of this account, whatever accounts the transaction itself has
+        ...(ticketAccountId ? [{ bankTicket: { accountId: String(ticketAccountId) } }] : []),
       ],
       ...(unmatched === 'true' ? { bankTicketId: null } : {}),
       ...(executed === 'true' ? { executedOn: { not: null } } : {}),
@@ -91,7 +101,7 @@ transactionsRouter.get('/', async (req: AuthenticatedRequest, res) => {
     include: {
       template: { select: { name: true, plannedAmount: true, plannedOn: true, dueDateConfig: true, fromAccountId: true, toAccountId: true, fromAccount: { select: ACCOUNT_REF }, toAccount: { select: ACCOUNT_REF } } },
       tags: { where: { tag: { ownerId: userId } }, include: { tag: true } },
-      bankTicket: true,
+      bankTicket: { include: { account: { select: { name: true } } } },
       fromAccount: { select: ACCOUNT_REF },
       toAccount: { select: ACCOUNT_REF },
       plan: { select: { id: true, ownerId: true, name: true, startDate: true, endDate: true, statusCode: true, template: { select: { name: true } } } },
@@ -307,6 +317,71 @@ transactionsRouter.post('/:id/execute', async (req: AuthenticatedRequest, res) =
     })
   })
   res.json(tx)
+})
+
+// GET /api/transactions/:id/ticket-candidates
+// Unlinked bank tickets that fit an executed transaction without a ticket (same amount and direction, close in date), best first.
+transactionsRouter.get('/:id/ticket-candidates', async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.sub
+  const found = await loadTransaction(String(req.params.id), userId, true)
+  if (!found) { res.status(404).json({ error: 'Not found' }); return }
+  const tx = found.row
+  if (tx.bankTicketId) { res.status(409).json({ error: 'Transaction already has a bank ticket' }); return }
+  if (!tx.executedOn || tx.amount === null) { res.status(409).json({ error: 'Only executed transactions can be matched' }); return }
+
+  const from = tx.fromAccount ?? tx.template?.fromAccount ?? null
+  const to = tx.toAccount ?? tx.template?.toAccount ?? null
+  const isAsset = (a: { type: string } | null) => !!a && ASSET_TYPES.includes(a.type)
+  // The ticket of the paying account is outgoing (negative), that of the receiving account incoming; a movement may hold either
+  const sides = [
+    ...(from && isAsset(from) ? [{ accountId: from.id, sign: -1 }] : []),
+    ...(to && isAsset(to) ? [{ accountId: to.id, sign: 1 }] : []),
+  ]
+  if (sides.length === 0) { res.json([]); return }
+
+  const amount = Math.abs(Number(tx.amount))
+  const DAY = 86_400_000
+  const at = tx.executedOn.getTime()
+  const tickets = await db.bankTicket.findMany({
+    where: {
+      transaction: { is: null }, pairedTransactionId: null, stateCode: 0,
+      account: accountAccessWhere(userId),
+      executedOn: { gte: new Date(at - 10 * DAY), lte: new Date(at + 10 * DAY) },
+      OR: sides.map((s) => ({ accountId: s.accountId, amount: { gte: s.sign * amount - 0.005, lte: s.sign * amount + 0.005 } })),
+    },
+    include: { account: { select: { name: true } } },
+  })
+
+  const norm = (s: string | null | undefined) => (s ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+  const partners = [from, to].filter((a) => a?.type === 'PAYMENT_PARTNER').map((a) => norm(a!.name)).filter((n) => n.length >= 3)
+  const ranked = tickets.map((t) => {
+    const days = Math.round(Math.abs(t.executedOn.getTime() - at) / DAY)
+    const name = norm(t.partnerName)
+    const nameMatch = name.length >= 3 && partners.some((p) => p.includes(name) || name.includes(p))
+    return { ticket: t, days, nameMatch, score: days - (nameMatch ? 2 : 0) }
+  }).sort((a, b) => a.score - b.score || a.days - b.days).slice(0, 5)
+
+  res.json(ranked.map(({ ticket: t, days, nameMatch }) => ({
+    id: t.id, ticketId: t.ticketId, amount: t.amount, executedOn: t.executedOn, partnerName: t.partnerName, partnerAccountNumber: t.partnerAccountNumber,
+    reference: t.reference, variableSymbol: t.variableSymbol, accountName: t.account.name, days, nameMatch,
+  })))
+})
+
+// POST /api/transactions/:id/link-bank-ticket  body: { ticketId }
+// Links a stored, still unlinked bank ticket to the transaction without changing its date or amount.
+transactionsRouter.post('/:id/link-bank-ticket', async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.sub
+  const id = String(req.params.id)
+  const found = await loadTransaction(id, userId, true)
+  if (!found) { res.status(404).json({ error: 'Not found' }); return }
+  if (found.row.bankTicketId) { res.status(409).json({ error: 'Transaction already has a bank ticket' }); return }
+  const ticketId = req.body?.ticketId
+  const ticket = typeof ticketId === 'string'
+    ? await db.bankTicket.findFirst({ where: { id: ticketId, transaction: { is: null }, pairedTransactionId: null, stateCode: 0, account: accountAccessWhere(userId) }, select: { id: true } })
+    : null
+  if (!ticket) { res.status(409).json({ error: 'The bank ticket is not available anymore' }); return }
+  await db.transaction.update({ where: { id }, data: { bankTicketId: ticket.id } })
+  res.status(204).end()
 })
 
 // POST /api/transactions/:id/unlink-bank-ticket

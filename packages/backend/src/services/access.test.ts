@@ -50,19 +50,25 @@ test('a masked row carries only dates, amounts and direction', () => {
   assert.ok(!JSON.stringify(masked).includes('Their Bank'))
 })
 
-test('plan views keep hidden rows as masked ones and use inherited template values', () => {
-  const hidden = tx({
-    id: 'secret', fromAccount: null, toAccount: null, plannedAmount: null, dueDateConfig: null, name: null,
-    template: { fromAccount: foreign, toAccount: partner, plannedAmount: '99', plannedOn: null, dueDateConfig: '+5d' },
-  })
+test('plan views mask unplanned rows of private accounts', () => {
+  const hidden = tx({ id: 'secret', fromAccount: foreign, toAccount: partner, plannedAmount: null, dueDateConfig: null, name: 'Secret' })
   const [shown, masked] = viewForPlan([tx(), hidden], viewer, OWNER, 'p')
   assert.equal((shown as { id: string }).id, 't1')
   const m = masked as ReturnType<typeof maskTransaction>
   assert.equal(m.masked, true)
   assert.equal(m.id, 'masked:p:1')
-  assert.equal(m.plannedAmount, '99')
-  assert.equal(m.dueDateConfig, '+5d')
   assert.equal(m.fromAccount?.type, 'BANK')
+  assert.ok(!JSON.stringify(m).includes('Secret'))
+})
+
+test('plan views show planned rows of private accounts in detail, even when executed, without edit rights', () => {
+  for (const executedOn of [null, '2026-11-01']) {
+    const planned = tx({ id: 'plan1', executedOn, fromAccount: null, toAccount: partner, name: null, plannedAmount: null, templateId: 'tpl', template: { fromAccount: foreign, toAccount: null } })
+    const [row] = viewForPlan([planned], viewer, 'other', 'p', { role: 'OWNER', isTemplate: false }) as unknown as Record<string, unknown>[]
+    assert.equal(row.masked, undefined)
+    assert.equal(row.canEdit, false)
+    assert.deepEqual((row.template as { fromAccount: unknown }).fromAccount, { id: '', name: 'Private account', type: 'BANK' })
+  }
 })
 
 test('plan views flag which rows the viewer may edit', () => {

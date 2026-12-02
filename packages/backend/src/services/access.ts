@@ -148,24 +148,19 @@ export function viewForPlan<T extends MaskSource & { template?: TemplateValues |
   txs: T[], viewer: TxViewer, planOwnerId: string, keyPrefix: string, edit?: { role: PlanAccess; isTemplate: boolean },
 ) {
   // Tells the UI which rows to offer actions on; the routes enforce the same rule
-  const canEdit = (tx: T) => !edit ? {} : {
-    canEdit: edit.role === 'OWNER' || (edit.role === 'CONTRIBUTOR' && !edit.isTemplate && tx.createdById === viewer.userId),
+  const canEdit = (tx: T, detailed: boolean) => !edit ? {} : {
+    canEdit: detailed && (edit.role === 'OWNER' || (edit.role === 'CONTRIBUTOR' && !edit.isTemplate && tx.createdById === viewer.userId)),
   }
   return txs.map((tx, i) => {
     const tpl = tx.template
     const effective = { ...tx, fromAccount: tx.fromAccount ?? tpl?.fromAccount ?? null, toAccount: tx.toAccount ?? tpl?.toAccount ?? null }
-    if (!canSeeDetails(effective, viewer, planOwnerId)) {
-      return {
-        ...maskTransaction({
-          ...effective,
-          plannedAmount: tx.plannedAmount ?? tpl?.plannedAmount,
-          plannedOn: tx.plannedOn ?? tpl?.plannedOn,
-          dueDateConfig: tx.dueDateConfig ?? tpl?.dueDateConfig,
-        }, `masked:${keyPrefix}:${i}`),
-        canEdit: false,
-      }
+    const detailed = canSeeDetails(effective, viewer, planOwnerId)
+    // Planned items (from a template, or with a planned amount or due date) are the plan itself; only unplanned rows on a private account are masked
+    const planned = tx.templateId != null || (tx.plannedAmount ?? tpl?.plannedAmount) != null || (tx.dueDateConfig ?? tpl?.dueDateConfig) != null
+    if (!detailed && !planned) {
+      return { ...maskTransaction(effective, `masked:${keyPrefix}:${i}`), canEdit: false }
     }
-    const visible = { ...redactTransaction(tx, viewer), ...canEdit(tx) }
+    const visible = { ...redactTransaction(tx, viewer), ...canEdit(tx, detailed) }
     if (!tpl) return visible
     const fromAccount = redactAccount(tpl.fromAccount, viewer)
     const toAccount = redactAccount(tpl.toAccount, viewer)

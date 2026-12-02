@@ -140,12 +140,17 @@ const ACCOUNT_TYPE_ICON: Record<string, React.ReactNode> = {
 
 const ASSET_TYPES = new Set(['CASH', 'BANK', 'INVESTMENT'])
 
-function txKind(tx: Transaction): 'expense' | 'income' | 'transfer' {
+/** With an account selected, a movement between own accounts is an expense when it leaves that account and an income when it arrives. */
+function txKind(tx: Transaction, perspectiveId?: string): 'expense' | 'income' | 'transfer' {
   const from = tx.fromAccount?.type ?? ''
   const to = tx.toAccount?.type ?? ''
   const fromAsset = ASSET_TYPES.has(from)
   const toAsset = ASSET_TYPES.has(to)
-  if (fromAsset && toAsset) return 'transfer'
+  if (fromAsset && toAsset) {
+    if (perspectiveId && tx.fromAccount?.id === perspectiveId) return 'expense'
+    if (perspectiveId && tx.toAccount?.id === perspectiveId) return 'income'
+    return 'transfer'
+  }
   if (toAsset && !fromAsset) return 'income'
   return 'expense'
 }
@@ -155,13 +160,13 @@ function txKind(tx: Transaction): 'expense' | 'income' | 'transfer' {
 type ChartGroup = 'none' | 'day' | 'week' | 'month'
 type ChartPoint = { label: string; income: number; expense: number; total: number }
 
-function buildChartData(txs: Transaction[], groupBy: ChartGroup): ChartPoint[] {
+function buildChartData(txs: Transaction[], groupBy: ChartGroup, perspectiveId?: string): ChartPoint[] {
   if (groupBy === 'none') {
     return [...txs]
       .sort((a, b) => (a.executedOn ?? '').localeCompare(b.executedOn ?? ''))
       .map((tx) => {
         const v = tx.amount ? Math.abs(parseFloat(tx.amount)) : 0
-        const kind = txKind(tx)
+        const kind = txKind(tx, perspectiveId)
         const inc = kind === 'income' ? v : 0
         const exp = kind === 'expense' ? v : 0
         return {
@@ -190,7 +195,7 @@ function buildChartData(txs: Transaction[], groupBy: ChartGroup): ChartPoint[] {
   for (const tx of txs) {
     if (!tx.executedOn) continue
     const key = bucketKey(tx.executedOn)
-    const kind = txKind(tx)
+    const kind = txKind(tx, perspectiveId)
     const v = tx.amount ? Math.abs(parseFloat(tx.amount)) : 0
     const existing = buckets.get(key) ?? { inc: 0, exp: 0 }
     if (kind === 'income') existing.inc += v
@@ -238,6 +243,8 @@ export default function TransactionsPage() {
   const [filterPlanId, setFilterPlanId] = useState<string | undefined>(ctxPlanId)
   const [filterBudgetId, setFilterBudgetId] = useState<string | undefined>(ctxBudgetId)
   const [filterAccountId, setFilterAccountId] = useState<string | undefined>()
+  const [accountSide, setAccountSide] = useState<'any' | 'from' | 'to'>('any')
+  const [otherAccountId, setOtherAccountId] = useState<string | undefined>()
   const [minAmount, setMinAmount] = useState<number | null>(null)
   const [maxAmount, setMaxAmount] = useState<number | null>(null)
 
@@ -402,7 +409,11 @@ export default function TransactionsPage() {
     const params: Record<string, string> = { executed: 'true' }
     if (apiPlanId) params.planId = apiPlanId
     if (apiBudgetId) params.budgetId = apiBudgetId
-    if (filterAccountId) params.accountId = filterAccountId
+    if (filterAccountId) {
+      params.accountId = filterAccountId
+      if (accountSide !== 'any') params.accountSide = accountSide
+      if (otherAccountId) params.otherAccountId = otherAccountId
+    }
     if (mode === 'custom' && customFrom && customTo) {
       params.from = toLocalDateStr(customFrom)
       params.to = toLocalDateStr(customTo)
@@ -425,7 +436,7 @@ export default function TransactionsPage() {
       })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [mode, period, customFrom, customTo, apiPlanId, apiBudgetId, filterAccountId, reloadKey])
+  }, [mode, period, customFrom, customTo, apiPlanId, apiBudgetId, filterAccountId, accountSide, otherAccountId, reloadKey])
 
   // Client-side amount filter
   const filteredTxs = useMemo(() => {
@@ -463,9 +474,9 @@ export default function TransactionsPage() {
     })(),
     budget: tx.budget?.name ?? tx.budget?.template?.name,
     amount: tx.amount ? parseFloat(tx.amount) : null,
-    kind: txKind(tx),
+    kind: txKind(tx, filterAccountId),
     tags: (tx.tags ?? []).map((t) => t.tag),
-  })), [filteredTxs, allPlans])
+  })), [filteredTxs, allPlans, filterAccountId])
 
   const templateFiltered = !!allPlans.find((p) => p.id === filterPlanId)?.isTemplate
 
@@ -569,13 +580,41 @@ export default function TransactionsPage() {
           </Col>
         )}
         <Col>
+          <Space.Compact>
+            <Select
+              style={{ width: 110 }}
+              value={accountSide}
+              onChange={setAccountSide}
+              disabled={!filterAccountId}
+              options={[{ value: 'any', label: 'Related to' }, { value: 'from', label: 'From' }, { value: 'to', label: 'To' }]}
+            />
+            <Select
+              placeholder="All accounts"
+              allowClear
+              style={{ minWidth: 180 }}
+              value={filterAccountId}
+              onChange={(v) => { setFilterAccountId(v); if (!v) setOtherAccountId(undefined) }}
+              options={accountFilterData.map((a) => ({ value: a.id, label: a.name, type: a.type }))}
+              showSearch
+              filterOption={(input, opt) => String(opt?.label ?? '').toLowerCase().includes(input.toLowerCase())}
+              optionRender={(opt) => (
+                <span>
+                  {ACCOUNT_TYPE_ICON[(opt.data as { type: string }).type] ?? null}
+                  {opt.label}
+                </span>
+              )}
+            />
+          </Space.Compact>
+        </Col>
+        <Col>
           <Select
-            placeholder="All accounts"
+            placeholder="Any other account"
             allowClear
             style={{ minWidth: 180 }}
-            value={filterAccountId}
-            onChange={(v) => setFilterAccountId(v)}
-            options={accountFilterData.map((a) => ({ value: a.id, label: a.name, type: a.type }))}
+            disabled={!filterAccountId}
+            value={otherAccountId}
+            onChange={(v) => setOtherAccountId(v)}
+            options={accountFilterData.filter((a) => a.id !== filterAccountId).map((a) => ({ value: a.id, label: a.name, type: a.type }))}
             showSearch
             filterOption={(input, opt) => String(opt?.label ?? '').toLowerCase().includes(input.toLowerCase())}
             optionRender={(opt) => (
@@ -639,7 +678,7 @@ export default function TransactionsPage() {
             />
           </div>
           <ResponsiveContainer width="100%" height={360}>
-            <LineChart data={buildChartData(filteredTxs, chartGroup)} margin={{ top: 5, right: 20, bottom: 5, left: 10 }}>
+            <LineChart data={buildChartData(filteredTxs, chartGroup, filterAccountId)} margin={{ top: 5, right: 20, bottom: 5, left: 10 }}>
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis dataKey="label" tick={{ fontSize: 11 }} interval="preserveStartEnd" />
               <YAxis tick={{ fontSize: 11 }} />
@@ -662,7 +701,7 @@ export default function TransactionsPage() {
             showTags
             defaultPageSize={50}
             pageSizeOptions={[20, 50, 100, 200]}
-            resetKey={[mode, period, customFrom, customTo, apiPlanId, apiBudgetId, filterAccountId, minAmount, maxAmount].join('|')}
+            resetKey={[mode, period, customFrom, customTo, apiPlanId, apiBudgetId, filterAccountId, accountSide, otherAccountId, minAmount, maxAmount].join('|')}
             emptyText="No executed transactions found."
             actionsFor={(row) => {
               const ctx = txContext(txById.get(row.id)!)

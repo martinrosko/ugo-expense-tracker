@@ -9,10 +9,10 @@ export const budgetsRouter = Router()
 
 const ACCOUNT_REF = { id: true, name: true, type: true } as const
 const txSelect = {
-  id: true, amount: true, type: true, createdById: true,
+  id: true, amount: true, type: true, createdById: true, executedOn: true, plannedAmount: true, plannedOn: true, dueDateConfig: true, templateId: true,
   fromAccount: { select: ACCOUNT_REF },
   toAccount: { select: ACCOUNT_REF },
-  template: { select: { fromAccount: { select: ACCOUNT_REF }, toAccount: { select: ACCOUNT_REF } } },
+  template: { select: { plannedAmount: true, dueDateConfig: true, fromAccount: { select: ACCOUNT_REF }, toAccount: { select: ACCOUNT_REF } } },
 } as const
 
 // GET /api/budgets?planId=xxx

@@ -56,6 +56,8 @@ const fmt = (v: number) =>
 
 const round = (v: number) => Math.round(v * 100) / 100
 
+const ALL_PLANS = '__all__'
+
 const AVERAGE_SIDES = [
   { key: 'income', label: 'Income', sign: 1, planned: (s: BudgetStats) => s.incPlanned, projected: (s: BudgetStats) => s.incActual + s.incReserved },
   { key: 'expenses', label: 'Expenses', sign: -1, planned: (s: BudgetStats) => s.expPlanned, projected: (s: BudgetStats) => s.expActual + s.expReserved },
@@ -178,7 +180,8 @@ export default function ExecutionChartPage() {
 
   useEffect(() => {
     if (!templateId) { setInstances([]); return }
-    const params: Record<string, string> = { detailed: 'true', templateId }
+    const params: Record<string, string> = { detailed: 'true' }
+    if (templateId !== ALL_PLANS) params.templateId = templateId
     if (mode === 'custom' && customRange) {
       params.from = toLocalDateStr(customRange[0].toDate())
       params.to = toLocalDateStr(customRange[1].toDate())
@@ -224,11 +227,11 @@ export default function ExecutionChartPage() {
         stats = planStats(p)
       }
       if (!stats) continue
-      const label = p.startDate ? periodSuffix(p.templateIntervalType ?? p.intervalType, p.startDate) ?? planLabel(p) : planLabel(p)
+      const label = p.startDate && templateId !== ALL_PLANS ? periodSuffix(p.templateIntervalType ?? p.intervalType, p.startDate) ?? planLabel(p) : planLabel(p)
       out.push({ label, planId: p.id, budgetId, stats })
     }
     return out
-  }, [instances, budgetKey])
+  }, [instances, budgetKey, templateId])
 
   const combined = useMemo(() => rows.map(({ stats: s, ...ref }) => toPoint(ref, s.planned, s.actual, s.reserved, true)), [rows])
   const income = useMemo(() => rows.map(({ stats: s, ...ref }) => toPoint(ref, s.incPlanned, s.incActual, s.incReserved, true)), [rows])
@@ -264,7 +267,7 @@ export default function ExecutionChartPage() {
           value={templateId}
           onChange={(v) => { setTemplateId(v); setBudgetKey(undefined) }}
           optionFilterProp="label"
-          options={templates.map((t) => ({ value: t.id, label: planLabel(t) }))}
+          options={[{ value: ALL_PLANS, label: '(All Plans)' }, ...templates.map((t) => ({ value: t.id, label: planLabel(t) }))]}
         />
         <Select
           allowClear
@@ -338,7 +341,7 @@ export default function ExecutionChartPage() {
 
       {!loading && !error && !templateId && <Empty description="Select a plan template to see how its plans were executed" />}
       {!loading && !error && templateId && rows.length === 0 && (
-        <Empty description={budgetKey ? 'This budget does not appear in the plans of this period' : 'No plans found for this template in this period'} />
+        <Empty description={budgetKey ? 'This budget does not appear in the plans of this period' : templateId === ALL_PLANS ? 'No plans found in this period' : 'No plans found for this template in this period'} />
       )}
 
       {!loading && !error && rows.length > 0 && (view === 'combined' ? (

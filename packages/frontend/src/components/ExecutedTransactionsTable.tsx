@@ -16,6 +16,8 @@ export type ExecutedTxRow = {
   hasBankTicket?: boolean
   /** Execution date of the linked bank ticket; shown under the date when it is another day */
   ticketOn?: string | null
+  /** Set when the transaction's accounts do not match those of its bank ticket; shown in red under the accounts */
+  ticketAccountNote?: string | null
   from?: string | null
   to?: string | null
   plan?: string | null
@@ -135,6 +137,7 @@ export default function ExecutedTransactionsTable({
             {r.hasBankTicket && <LinkOutlined style={{ color: '#1677ff' }} title="Linked to a bank ticket" />}
           </Space>
           <div style={{ fontSize: 11, lineHeight: 1.3, color: '#8c8c8c' }}>{`${r.from ?? '?'} \u2192 ${r.to ?? '?'}`}</div>
+          {r.ticketAccountNote && <div style={{ fontSize: 11, lineHeight: 1.3, color: '#cf1322' }}>{r.ticketAccountNote}</div>}
           {showTags && (r.tags ?? []).length > 0 && (
             <Space size={2} wrap style={{ marginTop: 2 }}>
               {(r.tags ?? []).map((t) => <Tag key={t.id} color={t.color ?? undefined} style={{ margin: 0, fontSize: 11, lineHeight: '16px' }}>{t.name}</Tag>)}

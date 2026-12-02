@@ -11,9 +11,9 @@ export type ApiTx = {
   bankTicketId?: string | null
   /** Unset means editable */
   canEdit?: boolean
-  bankTicket?: { executedOn: string } | null
-  fromAccount?: { name: string; type: string } | null
-  toAccount?: { name: string; type: string } | null
+  bankTicket?: { executedOn: string; amount?: string; accountId?: string; account?: { name: string } } | null
+  fromAccount?: { id?: string; name: string; type: string } | null
+  toAccount?: { id?: string; name: string; type: string } | null
   plan?: { id: string; name: string | null; statusCode: number; template?: { name: string | null } | null } | null
   budget?: { name: string | null; statusCode: number; template?: { name: string | null } | null; plan?: { id: string; name: string | null; statusCode: number; template?: { name: string | null } | null } | null } | null
   tags?: { tag: { id: string; name: string; color?: string | null } }[]
@@ -44,6 +44,16 @@ export function toRow(t: ApiTx): ExecutedTxRow {
     kind: kindOf(t),
     tags: (t.tags ?? []).map((x) => x.tag),
   }
+}
+
+/** Describes the ticket's side when the transaction does not have the ticket's account there (outgoing tickets are the payer, incoming the receiver). */
+export function ticketAccountNote(t: ApiTx): string | null {
+  const ticket = t.bankTicket
+  if (!ticket?.accountId || ticket.amount === undefined) return null
+  const outgoing = parseFloat(ticket.amount) < 0
+  const side = outgoing ? t.fromAccount : t.toAccount
+  if (side?.id === ticket.accountId) return null
+  return `ticket ${outgoing ? 'paid from' : 'received on'} ${ticket.account?.name ?? 'its account'}`
 }
 
 export function actionContext(tx: ApiTx): TxActionContext | null {

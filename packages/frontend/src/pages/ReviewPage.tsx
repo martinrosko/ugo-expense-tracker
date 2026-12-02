@@ -1117,6 +1117,16 @@ export default function ReviewPage() {
             ),
           },
           {
+            key: 'accountMismatch',
+            label: 'Account differs from ticket',
+            children: (
+              <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
+                {periodFilter}
+                <TransactionsTicketCheck accountId={accountId} range={range} check="accountMismatch" />
+              </Space>
+            ),
+          },
+          {
             key: 'import',
             label: 'Import a bank file',
             children: (
