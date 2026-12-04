@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Col, Collapse, DatePicker, Dropdown, Empty, Radio, Row, Select, Space, Spin, Table, Tooltip, Typography } from 'antd'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { Alert, Button, Card, Checkbox, Col, Collapse, DatePicker, Dropdown, Empty, Radio, Row, Select, Space, Spin, Table, Tooltip, Typography, type TableColumnsType } from 'antd'
 import { LeftOutlined, RightOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
@@ -23,6 +23,9 @@ import { budgetStats, planStats, sumStats, type BudgetStats, type BudgetWithTx, 
 
 const { Title, Text } = Typography
 const { RangePicker } = DatePicker
+
+const MemoPlanPerformance = memo(PlanPerformance)
+const MemoTransactionsDrawer = memo(PlanTransactionsDrawer)
 
 type TemplateOption = { id: string; name: string | null; intervalType: string; isTemplate: boolean; startDate: string | null }
 
@@ -65,7 +68,7 @@ type Metric = 'planned' | 'actual' | 'reserved' | 'projected' | 'delta'
 const GROUPS: { key: Group; label: string; metrics: Metric[] }[] = [
   { key: 'completed', label: 'Completed', metrics: ['planned', 'actual', 'delta'] },
   { key: 'active', label: 'Active', metrics: ['planned', 'actual', 'reserved', 'projected', 'delta'] },
-  { key: 'planned', label: 'Planned', metrics: ['planned', 'reserved', 'projected'] },
+  { key: 'planned', label: 'Planned', metrics: ['planned'] },
 ]
 
 const METRIC_TITLE: Record<Metric, string> = { planned: 'Planned', actual: 'Actual', reserved: 'Reserved', projected: 'Projected', delta: 'Delta' }
@@ -146,22 +149,116 @@ function ExecChart({ title, data, visible, onPick }: { title: string; data: Poin
           <RTooltip formatter={(v) => fmt(Number(v))} />
           <Legend />
           <ReferenceLine yAxisId="amount" y={0} stroke="#888" strokeDasharray="3 3" />
-          {has('actual') && <Bar yAxisId="amount" dataKey="actual" name={name('actual')} stackId="exec" fill={color('actual')} style={{ cursor: 'pointer' }} onClick={pick} />}
-          {has('reserved') && <Bar yAxisId="amount" dataKey="reserved" name={name('reserved')} stackId="exec" fill={color('reserved')} style={{ cursor: 'pointer' }} onClick={pick} />}
+          {has('actual') && <Bar yAxisId="amount" dataKey="actual" name={name('actual')} stackId="exec" fill={color('actual')} isAnimationActive={false} style={{ cursor: 'pointer' }} onClick={pick} />}
+          {has('reserved') && <Bar yAxisId="amount" dataKey="reserved" name={name('reserved')} stackId="exec" fill={color('reserved')} isAnimationActive={false} style={{ cursor: 'pointer' }} onClick={pick} />}
           {has('planned') && (
-            <Line yAxisId="amount" type="monotone" dataKey="planned" name={name('planned')} stroke={color('planned')} strokeWidth={2} strokeDasharray="6 3" dot={{ r: 3 }} />
+            <Line yAxisId="amount" type="monotone" dataKey="planned" name={name('planned')} stroke={color('planned')} strokeWidth={2} strokeDasharray="6 3" dot={{ r: 3 }} isAnimationActive={false} />
           )}
           {has('projected') && (
-            <Line yAxisId="amount" type="monotone" dataKey="projected" name={name('projected')} stroke={color('projected')} strokeWidth={2.5} dot={{ r: 3 }} />
+            <Line yAxisId="amount" type="monotone" dataKey="projected" name={name('projected')} stroke={color('projected')} strokeWidth={2.5} dot={{ r: 3 }} isAnimationActive={false} />
           )}
           {has('delta') && (
-            <Line yAxisId="delta" type="monotone" dataKey="delta" name={name('delta')} stroke={color('delta')} strokeWidth={1.5} strokeDasharray="2 2" dot={{ r: 2 }} />
+            <Line yAxisId="delta" type="monotone" dataKey="delta" name={name('delta')} stroke={color('delta')} strokeWidth={1.5} strokeDasharray="2 2" dot={{ r: 2 }} isAnimationActive={false} />
           )}
         </ComposedChart>
       </ResponsiveContainer>
     </div>
   )
 }
+
+const MemoExecChart = memo(ExecChart)
+const MemoExecutionAverages = memo(ExecutionAverages)
+
+type TableRow = Point & { startDate: string | null; endDate: string | null; group: Group }
+
+const GroupTable = memo(function GroupTable({ data, metrics, budgetMode, onShow }: { data: TableRow[]; metrics: Metric[]; budgetMode: boolean; onShow: (p: Point) => void }) {
+  const columns = useMemo<TableColumnsType<TableRow>>(() => [
+    { title: budgetMode ? 'Plan' : 'Instance', dataIndex: 'label' },
+    {
+      title: 'Interval',
+      key: 'interval',
+      render: (_, r) => r.startDate && r.endDate ? `${dayjs(r.startDate).format('D MMM YYYY')} \u2013 ${dayjs(r.endDate).format('D MMM YYYY')}` : '\u2014',
+    },
+    ...metrics.map((m) => ({
+      title: METRIC_TITLE[m],
+      dataIndex: m,
+      align: 'right' as const,
+      render: (v: number) => m === 'delta'
+        ? <Text strong style={{ color: deltaColor(v) }}>{(v > 0 ? '+' : '') + fmt(v)}</Text>
+        : fmt(v),
+    })),
+    {
+      title: '',
+      key: 'actions',
+      width: 48,
+      render: (_, r) => (
+        <Tooltip title="Show transactions">
+          <Button type="text" icon={<UnorderedListOutlined />} onClick={() => onShow(r)} />
+        </Tooltip>
+      ),
+    },
+  ], [metrics, budgetMode, onShow])
+  return (
+    <Table
+      size="small"
+      rowKey="planId"
+      dataSource={data}
+      columns={columns}
+      pagination={data.length > 12 ? { pageSize: 12, showSizeChanger: false } : false}
+      scroll={{ x: 'max-content' }}
+    />
+  )
+})
+
+// Owns the collapse state so toggling a section does not re-render the charts
+const InstancesTable = memo(function InstancesTable({ rows, budgetMode, allScope, onShow, onShowAll }: {
+  rows: TableRow[]
+  budgetMode: boolean
+  allScope: TransactionsScope | null
+  onShow: (p: Point) => void
+  onShowAll: (scope: TransactionsScope) => void
+}) {
+  const [open, setOpen] = useState<string[]>(GROUPS.map((g) => g.key))
+  const items = useMemo(() => GROUPS.flatMap((g) => {
+    const data = rows.filter((r) => r.group === g.key)
+    if (data.length === 0) return []
+    return [{ key: g.key, label: `${g.label} (${data.length})`, children: <GroupTable data={data} metrics={g.metrics} budgetMode={budgetMode} onShow={onShow} /> }]
+  }), [rows, budgetMode, onShow])
+  return (
+    <Card
+      size="small"
+      title={`Latest ${budgetMode ? 'budget' : 'plan'} instances`}
+      extra={(
+        <Tooltip title={allScope ? undefined : 'Select a single plan, or a budget that is linked to a template'}>
+          <Button icon={<UnorderedListOutlined />} disabled={!allScope} onClick={() => allScope && onShowAll(allScope)}>
+            All transactions
+          </Button>
+        </Tooltip>
+      )}
+    >
+      <Collapse size="small" activeKey={open} onChange={(keys) => setOpen(Array.isArray(keys) ? keys : [keys])} items={items} />
+      <Text type="secondary" style={{ fontSize: 11 }}>Projected = actual + still reserved. Delta is positive when better than planned.</Text>
+    </Card>
+  )
+})
+
+const SummaryRow = memo(function SummaryRow({ stats, totals, budgetMode }: { stats: BudgetStats[]; totals: BudgetStats; budgetMode: boolean }) {
+  const unit = budgetMode ? 'budget' : 'plan'
+  return (
+    <Row gutter={[16, 16]}>
+      <Col xs={24} xl={10}>
+        <Card size="small" style={{ height: '100%' }}>
+          <MemoPlanPerformance title={`Total \u00b7 ${stats.length} ${unit}${stats.length === 1 ? '' : 's'}`} stats={totals} />
+        </Card>
+      </Col>
+      <Col xs={24} xl={14}>
+        <Card size="small" style={{ height: '100%' }}>
+          <MemoExecutionAverages stats={stats} unit={unit} />
+        </Card>
+      </Col>
+    </Row>
+  )
+})
 
 export default function ExecutionChartPage() {
   // Where the user clicked a bar, to anchor the menu there
@@ -175,7 +272,6 @@ export default function ExecutionChartPage() {
   const [instances, setInstances] = useState<Instance[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [openGroups, setOpenGroups] = useState<string[]>(GROUPS.map((g) => g.key))
 
   const [mode, setMode] = useState<PeriodMode>('year')
   const [offset, setOffset] = useState(0)
@@ -254,7 +350,7 @@ export default function ExecutionChartPage() {
   const expense = useMemo(() => rows.map(({ stats: s, label, planId, budgetId }) => toPoint({ label, planId, budgetId }, s.expPlanned, s.expActual, s.expReserved, false)), [rows])
 
   // Latest instance first
-  const tableRows = useMemo(
+  const tableRows = useMemo<TableRow[]>(
     () => rows.map((r, i) => ({ ...combined[i], startDate: r.startDate, endDate: r.endDate, group: r.group })).reverse(),
     [rows, combined],
   )
@@ -278,21 +374,25 @@ export default function ExecutionChartPage() {
 
   function handleModeChange(m: PeriodMode) { setMode(m); setOffset(0) }
 
-  function showTransactions(p: Point) {
+  const showTransactions = useCallback((p: Point) => {
     setTxScope({
       title: p.label,
       planId: p.budgetId ? undefined : p.planId,
       budgetId: p.budgetId,
       qs: p.budgetId ? `budgetId=${p.budgetId}` : `planId=${p.planId}`,
     })
-  }
+  }, [])
 
-  const onPick = (p: Point, x: number, y: number) => {
+  const onPick = useCallback((p: Point, x: number, y: number) => {
     setSelectedPlanId(p.planId)
     setMenu({ point: p, x, y })
-  }
-  const selectedRow = rows.find((r) => r.planId === selectedPlanId)
-  const totals = useMemo(() => sumStats(rows.map((r) => r.stats)), [rows])
+  }, [])
+  const closeTx = useCallback(() => setTxScope(null), [])
+  const onTxChanged = useCallback(() => setReloadKey((k) => k + 1), [])
+  const selectedRow = useMemo(() => rows.find((r) => r.planId === selectedPlanId), [rows, selectedPlanId])
+  const statsList = useMemo(() => rows.map((r) => r.stats), [rows])
+  const totals = useMemo(() => sumStats(statsList), [statsList])
+  const templateOptions = useMemo(() => [{ value: ALL_PLANS, label: '(All Plans)' }, ...templates.map((t) => ({ value: t.id, label: planLabel(t) }))], [templates])
 
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
@@ -306,7 +406,7 @@ export default function ExecutionChartPage() {
           value={templateId}
           onChange={(v) => { setTemplateId(v); setBudgetKey(undefined) }}
           optionFilterProp="label"
-          options={[{ value: ALL_PLANS, label: '(All Plans)' }, ...templates.map((t) => ({ value: t.id, label: planLabel(t) }))]}
+          options={templateOptions}
         />
         <Select
           allowClear
@@ -384,101 +484,27 @@ export default function ExecutionChartPage() {
       )}
 
       {!loading && !error && rows.length > 0 && (view === 'combined' ? (
-        <ExecChart title="Net (income + expenses)" data={combined} visible={visible} onPick={onPick} />
+        <MemoExecChart title="Net (income + expenses)" data={combined} visible={visible} onPick={onPick} />
       ) : (
         <Row gutter={[16, 16]}>
-          <Col xs={24} xl={12}><ExecChart title="Income" data={income} visible={visible} onPick={onPick} /></Col>
-          <Col xs={24} xl={12}><ExecChart title="Expenses" data={expense} visible={visible} onPick={onPick} /></Col>
+          <Col xs={24} xl={12}><MemoExecChart title="Income" data={income} visible={visible} onPick={onPick} /></Col>
+          <Col xs={24} xl={12}><MemoExecChart title="Expenses" data={expense} visible={visible} onPick={onPick} /></Col>
         </Row>
       ))}
 
-      {!loading && !error && rows.length > 0 && (
-        <Card
-          size="small"
-          title={`Latest ${budgetKey ? 'budget' : 'plan'} instances`}
-          extra={(
-            <Tooltip title={allScope ? undefined : 'Select a single plan, or a budget that is linked to a template'}>
-              <Button icon={<UnorderedListOutlined />} disabled={!allScope} onClick={() => allScope && setTxScope(allScope)}>
-                All transactions
-              </Button>
-            </Tooltip>
-          )}
-        >
-          <Collapse
-            size="small"
-            activeKey={openGroups}
-            onChange={(keys) => setOpenGroups(Array.isArray(keys) ? keys : [keys])}
-            items={GROUPS.flatMap((g) => {
-              const data = tableRows.filter((r) => r.group === g.key)
-              if (data.length === 0) return []
-              return [{
-                key: g.key,
-                label: `${g.label} (${data.length})`,
-                children: (
-                  <Table
-                    size="small"
-                    rowKey="planId"
-                    dataSource={data}
-                    pagination={data.length > 12 ? { pageSize: 12, showSizeChanger: false } : false}
-                    scroll={{ x: 'max-content' }}
-                    columns={[
-                      { title: budgetKey ? 'Plan' : 'Instance', dataIndex: 'label' },
-                      {
-                        title: 'Interval',
-                        key: 'interval',
-                        render: (_: unknown, r: (typeof data)[number]) =>
-                          r.startDate && r.endDate ? `${dayjs(r.startDate).format('D MMM YYYY')} \u2013 ${dayjs(r.endDate).format('D MMM YYYY')}` : '\u2014',
-                      },
-                      ...g.metrics.map((m) => ({
-                        title: METRIC_TITLE[m],
-                        dataIndex: m,
-                        align: 'right' as const,
-                        render: (v: number) => m === 'delta'
-                          ? <Text strong style={{ color: deltaColor(v) }}>{(v > 0 ? '+' : '') + fmt(v)}</Text>
-                          : fmt(v),
-                      })),
-                      {
-                        title: '',
-                        key: 'actions',
-                        width: 48,
-                        render: (_: unknown, r: (typeof data)[number]) => (
-                          <Tooltip title="Show transactions">
-                            <Button type="text" icon={<UnorderedListOutlined />} onClick={() => showTransactions(r)} />
-                          </Tooltip>
-                        ),
-                      },
-                    ]}
-                  />
-                ),
-              }]
-            })}
-          />
-          <Text type="secondary" style={{ fontSize: 11 }}>Projected = actual + still reserved. Delta is positive when better than planned.</Text>
-        </Card>
-      )}
-
-      {!loading && !error && rows.length > 0 && (
-        <Row gutter={[16, 16]}>
-          <Col xs={24} xl={10}>
-            <Card size="small" style={{ height: '100%' }}>
-              <PlanPerformance title={`Total \u00b7 ${rows.length} ${budgetKey ? 'budget' : 'plan'}${rows.length === 1 ? '' : 's'}`} stats={totals} />
-            </Card>
-          </Col>
-          <Col xs={24} xl={14}>
-            <Card size="small" style={{ height: '100%' }}>
-              <ExecutionAverages stats={rows.map((r) => r.stats)} unit={budgetKey ? 'budget' : 'plan'} />
-            </Card>
-          </Col>
-        </Row>
-      )}
+      {!loading && !error && rows.length > 0 && <SummaryRow stats={statsList} totals={totals} budgetMode={!!budgetKey} />}
 
       {selectedRow && (
         <Card size="small" style={{ maxWidth: 640 }}>
-          <PlanPerformance title={selectedRow.label} stats={selectedRow.stats} />
+          <MemoPlanPerformance title={selectedRow.label} stats={selectedRow.stats} />
         </Card>
       )}
 
-      <PlanTransactionsDrawer scope={txScope} onClose={() => setTxScope(null)} onChanged={() => setReloadKey((k) => k + 1)} />
+      {!loading && !error && rows.length > 0 && (
+        <InstancesTable rows={tableRows} budgetMode={!!budgetKey} allScope={allScope} onShow={showTransactions} onShowAll={setTxScope} />
+      )}
+
+      <MemoTransactionsDrawer scope={txScope} onClose={closeTx} onChanged={onTxChanged} />
 
       <Dropdown
         open={menu !== null}
