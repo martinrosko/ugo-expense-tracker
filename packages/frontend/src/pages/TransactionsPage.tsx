@@ -233,11 +233,14 @@ export default function TransactionsPage() {
   // URL context — sets initial filter state and display title
   const ctxPlanId = searchParams.get('planId') ?? undefined
   const ctxBudgetId = searchParams.get('budgetId') ?? undefined
+  const ctxFrom = searchParams.get('from')
+  const ctxTo = searchParams.get('to')
+  const ctxRange = ctxFrom && ctxTo ? ([dayjs(ctxFrom), dayjs(ctxTo)] as [Dayjs, Dayjs]) : null
 
-  // Plan/budget context starts with all transactions
-  const [mode, setMode] = useState<PeriodMode>(ctxPlanId || ctxBudgetId ? 'all' : 'month')
+  // Plan/budget context starts with all transactions, unless the link carries a date range
+  const [mode, setMode] = useState<PeriodMode>(ctxRange ? 'custom' : ctxPlanId || ctxBudgetId ? 'all' : 'month')
   const [offset, setOffset] = useState(0)
-  const [customRange, setCustomRange] = useState<[Dayjs, Dayjs] | null>(null)
+  const [customRange, setCustomRange] = useState<[Dayjs, Dayjs] | null>(ctxRange)
 
   // Filter state (initialized from URL context)
   const [filterPlanId, setFilterPlanId] = useState<string | undefined>(ctxPlanId)

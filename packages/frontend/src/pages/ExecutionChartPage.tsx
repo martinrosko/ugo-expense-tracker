@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Col, DatePicker, Dropdown, Empty, Radio, Row, Select, Space, Spin, Table, Typography } from 'antd'
+import { Alert, Button, Card, Checkbox, Col, DatePicker, Dropdown, Empty, Radio, Row, Select, Space, Spin, Table, Tooltip, Typography } from 'antd'
 import { LeftOutlined, RightOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
@@ -215,7 +215,7 @@ export default function ExecutionChartPage() {
   }, [instances])
 
   const rows = useMemo(() => {
-    const out: { label: string; planId: string; budgetId?: string; stats: BudgetStats }[] = []
+    const out: { label: string; planId: string; budgetId?: string; startDate: string | null; endDate: string | null; stats: BudgetStats }[] = []
     for (const p of instances) {
       let stats: BudgetStats | null
       let budgetId: string | undefined
@@ -228,14 +228,37 @@ export default function ExecutionChartPage() {
       }
       if (!stats) continue
       const label = p.startDate && templateId !== ALL_PLANS ? periodSuffix(p.templateIntervalType ?? p.intervalType, p.startDate) ?? planLabel(p) : planLabel(p)
-      out.push({ label, planId: p.id, budgetId, stats })
+      out.push({ label, planId: p.id, budgetId, startDate: p.startDate, endDate: p.endDate, stats })
     }
     return out
   }, [instances, budgetKey, templateId])
 
-  const combined = useMemo(() => rows.map(({ stats: s, ...ref }) => toPoint(ref, s.planned, s.actual, s.reserved, true)), [rows])
-  const income = useMemo(() => rows.map(({ stats: s, ...ref }) => toPoint(ref, s.incPlanned, s.incActual, s.incReserved, true)), [rows])
-  const expense = useMemo(() => rows.map(({ stats: s, ...ref }) => toPoint(ref, s.expPlanned, s.expActual, s.expReserved, false)), [rows])
+  const combined = useMemo(() => rows.map(({ stats: s, label, planId, budgetId }) => toPoint({ label, planId, budgetId }, s.planned, s.actual, s.reserved, true)), [rows])
+  const income = useMemo(() => rows.map(({ stats: s, label, planId, budgetId }) => toPoint({ label, planId, budgetId }, s.incPlanned, s.incActual, s.incReserved, true)), [rows])
+  const expense = useMemo(() => rows.map(({ stats: s, label, planId, budgetId }) => toPoint({ label, planId, budgetId }, s.expPlanned, s.expActual, s.expReserved, false)), [rows])
+
+  // Latest instance first
+  const tableRows = useMemo(
+    () => rows.map((r, i) => ({ ...combined[i], startDate: r.startDate, endDate: r.endDate })).reverse(),
+    [rows, combined],
+  )
+
+  // The template's transactions span all its instances, limited to the page's period; a budget matched only by name has no template to filter by
+  const allScope = useMemo<TransactionsScope | null>(() => {
+    if (!templateId) return null
+    const range = mode === 'custom' && customRange ? { from: customRange[0].toDate(), to: customRange[1].toDate() } : period
+    const from = range ? toLocalDateStr(range.from) : undefined
+    const to = range ? toLocalDateStr(range.to) : undefined
+    const dates = from && to ? `&from=${from}&to=${to}` : ''
+    if (budgetKey) {
+      if (budgetKey.startsWith('name:')) return null
+      const title = budgetOptions.find((o) => o.value === budgetKey)?.label ?? 'Budget'
+      return { title: `${title} \u00b7 all instances`, budgetId: budgetKey, from, to, qs: `budgetId=${budgetKey}${dates}` }
+    }
+    if (templateId === ALL_PLANS) return null
+    const tpl = templates.find((t) => t.id === templateId)
+    return { title: `${tpl ? planLabel(tpl) : 'Plan'} \u00b7 all instances`, planId: templateId, from, to, qs: `planId=${templateId}${dates}` }
+  }, [templateId, budgetKey, budgetOptions, templates, mode, period, customRange])
 
   function handleModeChange(m: PeriodMode) { setMode(m); setOffset(0) }
 
@@ -352,6 +375,58 @@ export default function ExecutionChartPage() {
           <Col xs={24} xl={12}><ExecChart title="Expenses" data={expense} visible={visible} onPick={onPick} /></Col>
         </Row>
       ))}
+
+      {!loading && !error && rows.length > 0 && (
+        <Card
+          size="small"
+          title={`Latest ${budgetKey ? 'budget' : 'plan'} instances`}
+          extra={(
+            <Tooltip title={allScope ? undefined : 'Select a single plan, or a budget that is linked to a template'}>
+              <Button icon={<UnorderedListOutlined />} disabled={!allScope} onClick={() => allScope && setTxScope(allScope)}>
+                All transactions
+              </Button>
+            </Tooltip>
+          )}
+        >
+          <Table
+            size="small"
+            rowKey="planId"
+            dataSource={tableRows}
+            pagination={tableRows.length > 12 ? { pageSize: 12, showSizeChanger: false } : false}
+            scroll={{ x: 'max-content' }}
+            columns={[
+              { title: budgetKey ? 'Plan' : 'Instance', dataIndex: 'label' },
+              {
+                title: 'Interval',
+                key: 'interval',
+                render: (_: unknown, r: (typeof tableRows)[number]) =>
+                  r.startDate && r.endDate ? `${dayjs(r.startDate).format('D MMM YYYY')} \u2013 ${dayjs(r.endDate).format('D MMM YYYY')}` : '\u2014',
+              },
+              { title: 'Planned', dataIndex: 'planned', align: 'right' as const, render: (v: number) => fmt(v) },
+              { title: 'Actual', dataIndex: 'actual', align: 'right' as const, render: (v: number) => fmt(v) },
+              { title: 'Reserved', dataIndex: 'reserved', align: 'right' as const, render: (v: number) => fmt(v) },
+              { title: 'Projected', dataIndex: 'projected', align: 'right' as const, render: (v: number) => fmt(v) },
+              {
+                title: 'Delta',
+                dataIndex: 'delta',
+                align: 'right' as const,
+                render: (v: number) => <Text strong style={{ color: deltaColor(v) }}>{(v > 0 ? '+' : '') + fmt(v)}</Text>,
+              },
+              {
+                title: '',
+                key: 'actions',
+                width: 48,
+                render: (_: unknown, r: (typeof tableRows)[number]) => (
+                  <Tooltip title="Show transactions">
+                    <Button type="text" icon={<UnorderedListOutlined />} onClick={() => showTransactions(r)} />
+                  </Tooltip>
+                ),
+              },
+            ]}
+          />
+          <Text type="secondary" style={{ fontSize: 11 }}>Projected = actual + still reserved. Delta is positive when better than planned.</Text>
+        </Card>
+      )}
 
       {!loading && !error && rows.length > 0 && (
         <Row gutter={[16, 16]}>

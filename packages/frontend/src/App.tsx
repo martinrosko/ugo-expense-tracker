@@ -8,7 +8,6 @@ import PlanEditPage from './pages/PlanEditPage'
 import PlanDetailPage from './pages/PlanDetailPage'
 import TransactionsPage from './pages/TransactionsPage'
 import PartnerBalancePage from './pages/PartnerBalancePage'
-import BudgetChartPage from './pages/BudgetChartPage'
 import ExecutionChartPage from './pages/ExecutionChartPage'
 import AccountBalancePage from './pages/AccountBalancePage'
 import SettingsTagsPage from './pages/SettingsTagsPage'
@@ -29,7 +28,6 @@ export default function App() {
                 <Route path="/plans/:id/edit" element={<PlanEditPage />} />
                 <Route path="/transactions" element={<TransactionsPage />} />
                 <Route path="/partners" element={<PartnerBalancePage />} />
-                <Route path="/budget-chart" element={<BudgetChartPage />} />
                 <Route path="/execution-chart" element={<ExecutionChartPage />} />
                 <Route path="/account-balance" element={<AccountBalancePage />} />
                 <Route path="/upload" element={<Navigate to="/review" replace />} />

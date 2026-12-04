@@ -15,6 +15,9 @@ export type TransactionsScope = {
   budgetId?: string
   /** With planId: only the plan's own transactions, not those of its budgets */
   generalOnly?: boolean
+  /** Only transactions executed within this date range (YYYY-MM-DD) */
+  from?: string
+  to?: string
   /** Query of the transactions page that shows the same list */
   qs: string
 }
@@ -40,11 +43,11 @@ export default function PlanTransactionsDrawer({ scope, onClose, onChanged }: { 
     if (!scope) { lastFetchKey.current = ''; return }
     let cancelled = false
     // Only a new scope shows the spinner; a reload after an edit keeps the table (and its sort, filters and page)
-    const fetchKey = `${scope.planId}|${scope.budgetId}|${scope.generalOnly}`
+    const fetchKey = `${scope.planId}|${scope.budgetId}|${scope.generalOnly}|${scope.from}|${scope.to}`
     if (fetchKey !== lastFetchKey.current) setLoading(true)
     lastFetchKey.current = fetchKey
     setError(null)
-    apiClient.get<ApiTx[]>('/api/transactions', { params: { executed: 'true', planId: scope.planId, budgetId: scope.budgetId } })
+    apiClient.get<ApiTx[]>('/api/transactions', { params: { executed: 'true', planId: scope.planId, budgetId: scope.budgetId, from: scope.from, to: scope.to } })
       .then((res) => { if (!cancelled) setTxs(scope.generalOnly ? res.data.filter((t) => !t.budget) : res.data) })
       .catch((err) => { if (!cancelled) setError(apiError(err, 'Failed to load transactions')) })
       .finally(() => { if (!cancelled) setLoading(false) })

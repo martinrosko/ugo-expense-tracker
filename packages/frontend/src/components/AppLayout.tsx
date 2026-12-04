@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react'
 import { Button, Layout, Menu, Typography } from 'antd'
-import { CheckSquareOutlined, BankOutlined, BarChartOutlined, UnorderedListOutlined, TeamOutlined, FundOutlined, AreaChartOutlined, LineChartOutlined, LogoutOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
+import { CheckSquareOutlined, BankOutlined, BarChartOutlined, UnorderedListOutlined, TeamOutlined, AreaChartOutlined, LineChartOutlined, LogoutOutlined, SettingOutlined, TagsOutlined } from '@ant-design/icons'
 import { useNavigate, useLocation } from 'react-router-dom'
 import apiClient from '../api/apiClient'
 import keycloak from '../auth/keycloak'
@@ -15,7 +15,6 @@ const NAV_ITEMS = [
   { key: '/plans', label: 'Plans Overview', icon: <BarChartOutlined /> },
   { key: '/transactions', label: 'Transactions', icon: <UnorderedListOutlined /> },
   { key: '/partners', label: 'Partner Balance', icon: <TeamOutlined /> },
-  { key: '/budget-chart', label: 'Budget Chart', icon: <FundOutlined /> },
   { key: '/execution-chart', label: 'Plan Execution', icon: <LineChartOutlined /> },
   { key: '/account-balance', label: 'Account Balance', icon: <AreaChartOutlined /> },
   { key: '/review', label: 'Upload & Review', icon: <CheckSquareOutlined /> },
