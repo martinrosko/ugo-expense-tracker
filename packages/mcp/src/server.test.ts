@@ -104,3 +104,48 @@ describe('tool calls', () => {
     expect(text(res)).toContain('exactly one')
   })
 })
+
+describe('execution figures', () => {
+  const bank = { type: 'BANK' }
+  const expense = { type: 'EXPENSE' }
+  const tx = (over: object) => ({ type: 'TRANSACTION', amount: null, plannedAmount: null, executedOn: null, fromAccount: bank, toAccount: expense, ...over })
+  const instance = (id: string, statusCode: number, startDate: string, budget: object) => ({
+    id, name: 'Monthly', startDate, endDate: startDate, statusCode, isTemplate: false, templateId: 't1', budgets: [budget], transactions: [],
+  })
+
+  it('computes the figures of a template budget per instance, with only the relevant ones per status', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, { id: 'b-t', name: 'Food', planId: 't1' }))
+      .mockResolvedValueOnce(json(200, { id: 't1', name: 'Monthly', isTemplate: true, statusCode: 1, budgets: [], transactions: [] }))
+      .mockResolvedValueOnce(json(200, [
+        // Completed: 80 of the 100 envelope spent, nothing left to reserve
+        instance('p1', 3, '2026-10-01', { id: 'b1', name: 'Food', templateId: 'b-t', amount: '100', statusCode: 3, transactions: [tx({ amount: '80', executedOn: '2026-10-05' })] }),
+        // Active: 30 spent, 70 of the envelope still reserved
+        instance('p2', 1, '2026-11-01', { id: 'b2', name: 'Food', templateId: 'b-t', amount: '100', statusCode: 1, transactions: [tx({ amount: '30', executedOn: '2026-11-05' })] }),
+        // Not started yet
+        instance('p3', 2, '2026-12-01', { id: 'b3', name: 'Food', templateId: 'b-t', amount: '100', statusCode: 1, transactions: [] }),
+      ]))
+    const client = await connect(fetchMock)
+
+    const res = await client.callTool({ name: 'get_budget_execution', arguments: { budgetId: 'b-t', from: '2026-10-01', to: '2026-12-31' } })
+
+    const [url] = fetchMock.mock.calls[2]
+    expect(String(url)).toContain('/api/plans?detailed=true&templateId=t1&from=2026-10-01&to=2026-12-31')
+    const out = JSON.parse(text(res))
+    expect(out.instances.map((i: { planId: string }) => i.planId)).toEqual(['p3', 'p2', 'p1'])
+    expect(out.instances[0]).toMatchObject({ status: 'planned', planned: -100 })
+    expect(out.instances[0].actual).toBeUndefined()
+    expect(out.instances[1]).toMatchObject({ status: 'active', planned: -100, actual: -30, reserved: -70, projected: -100, delta: 0 })
+    expect(out.instances[2]).toMatchObject({ status: 'completed', planned: -100, actual: -80, delta: 20 })
+    expect(out.instances[2].projected).toBeUndefined()
+    expect(out.totals.net).toMatchObject({ planned: -300, actual: -110 })
+  })
+
+  it('refuses a half-open interval', async () => {
+    const client = await connect(vi.fn())
+
+    const res = await client.callTool({ name: 'get_plan_execution', arguments: { planId: 'p1', from: '2026-01-01' } })
+
+    expect(res.isError).toBe(true)
+  })
+})

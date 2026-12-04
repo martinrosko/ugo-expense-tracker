@@ -3,6 +3,7 @@ import type { ApiClient } from './apiClient.js'
 import { registerAccountTools, registerUserTools } from './tools/accounts.js'
 import { registerBankTicketTools } from './tools/bankTickets.js'
 import { registerBudgetTools } from './tools/budgets.js'
+import { registerExecutionTools } from './tools/execution.js'
 import { registerPlanTools } from './tools/plans.js'
 import { registerTagTools } from './tools/tags.js'
 import { registerTransactionTools } from './tools/transactions.js'
@@ -20,6 +21,7 @@ export function createServer(api: ApiClient): McpServer {
   registerTagTools(server, api)
   registerPlanTools(server, api)
   registerBudgetTools(server, api)
+  registerExecutionTools(server, api)
   registerTransactionTools(server, api)
   registerBankTicketTools(server, api)
   return server
