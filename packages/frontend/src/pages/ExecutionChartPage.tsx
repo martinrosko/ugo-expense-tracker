@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Col, DatePicker, Dropdown, Empty, Radio, Row, Select, Space, Spin, Table, Tooltip, Typography } from 'antd'
+import { Alert, Button, Card, Checkbox, Col, Collapse, DatePicker, Dropdown, Empty, Radio, Row, Select, Space, Spin, Table, Tooltip, Typography } from 'antd'
 import { LeftOutlined, RightOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
@@ -57,6 +57,18 @@ const fmt = (v: number) =>
 const round = (v: number) => Math.round(v * 100) / 100
 
 const ALL_PLANS = '__all__'
+
+type Group = 'completed' | 'active' | 'planned'
+type Metric = 'planned' | 'actual' | 'reserved' | 'projected' | 'delta'
+
+// Completed has nothing left to reserve or project; planned has nothing executed yet
+const GROUPS: { key: Group; label: string; metrics: Metric[] }[] = [
+  { key: 'completed', label: 'Completed', metrics: ['planned', 'actual', 'delta'] },
+  { key: 'active', label: 'Active', metrics: ['planned', 'actual', 'reserved', 'projected', 'delta'] },
+  { key: 'planned', label: 'Planned', metrics: ['planned', 'reserved', 'projected'] },
+]
+
+const METRIC_TITLE: Record<Metric, string> = { planned: 'Planned', actual: 'Actual', reserved: 'Reserved', projected: 'Projected', delta: 'Delta' }
 
 const AVERAGE_SIDES = [
   { key: 'income', label: 'Income', sign: 1, planned: (s: BudgetStats) => s.incPlanned, projected: (s: BudgetStats) => s.incActual + s.incReserved },
@@ -163,6 +175,7 @@ export default function ExecutionChartPage() {
   const [instances, setInstances] = useState<Instance[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [openGroups, setOpenGroups] = useState<string[]>(GROUPS.map((g) => g.key))
 
   const [mode, setMode] = useState<PeriodMode>('year')
   const [offset, setOffset] = useState(0)
@@ -215,20 +228,23 @@ export default function ExecutionChartPage() {
   }, [instances])
 
   const rows = useMemo(() => {
-    const out: { label: string; planId: string; budgetId?: string; startDate: string | null; endDate: string | null; stats: BudgetStats }[] = []
+    const out: { label: string; planId: string; budgetId?: string; startDate: string | null; endDate: string | null; group: Group; stats: BudgetStats }[] = []
     for (const p of instances) {
       let stats: BudgetStats | null
       let budgetId: string | undefined
+      let budgetCompleted = false
       if (budgetKey) {
         const b = p.budgets.find((x) => budgetKeyOf(x) === budgetKey)
         stats = b ? budgetStats(b, undefined, undefined, p.startDate, p.endDate, p.statusCode === 3) : null
         budgetId = b?.id
+        budgetCompleted = b?.statusCode === 3
       } else {
         stats = planStats(p)
       }
       if (!stats) continue
+      const group: Group = p.statusCode === 3 || budgetCompleted ? 'completed' : p.statusCode === 1 ? 'active' : 'planned'
       const label = p.startDate && templateId !== ALL_PLANS ? periodSuffix(p.templateIntervalType ?? p.intervalType, p.startDate) ?? planLabel(p) : planLabel(p)
-      out.push({ label, planId: p.id, budgetId, startDate: p.startDate, endDate: p.endDate, stats })
+      out.push({ label, planId: p.id, budgetId, startDate: p.startDate, endDate: p.endDate, group, stats })
     }
     return out
   }, [instances, budgetKey, templateId])
@@ -239,7 +255,7 @@ export default function ExecutionChartPage() {
 
   // Latest instance first
   const tableRows = useMemo(
-    () => rows.map((r, i) => ({ ...combined[i], startDate: r.startDate, endDate: r.endDate })).reverse(),
+    () => rows.map((r, i) => ({ ...combined[i], startDate: r.startDate, endDate: r.endDate, group: r.group })).reverse(),
     [rows, combined],
   )
 
@@ -388,41 +404,54 @@ export default function ExecutionChartPage() {
             </Tooltip>
           )}
         >
-          <Table
+          <Collapse
             size="small"
-            rowKey="planId"
-            dataSource={tableRows}
-            pagination={tableRows.length > 12 ? { pageSize: 12, showSizeChanger: false } : false}
-            scroll={{ x: 'max-content' }}
-            columns={[
-              { title: budgetKey ? 'Plan' : 'Instance', dataIndex: 'label' },
-              {
-                title: 'Interval',
-                key: 'interval',
-                render: (_: unknown, r: (typeof tableRows)[number]) =>
-                  r.startDate && r.endDate ? `${dayjs(r.startDate).format('D MMM YYYY')} \u2013 ${dayjs(r.endDate).format('D MMM YYYY')}` : '\u2014',
-              },
-              { title: 'Planned', dataIndex: 'planned', align: 'right' as const, render: (v: number) => fmt(v) },
-              { title: 'Actual', dataIndex: 'actual', align: 'right' as const, render: (v: number) => fmt(v) },
-              { title: 'Reserved', dataIndex: 'reserved', align: 'right' as const, render: (v: number) => fmt(v) },
-              { title: 'Projected', dataIndex: 'projected', align: 'right' as const, render: (v: number) => fmt(v) },
-              {
-                title: 'Delta',
-                dataIndex: 'delta',
-                align: 'right' as const,
-                render: (v: number) => <Text strong style={{ color: deltaColor(v) }}>{(v > 0 ? '+' : '') + fmt(v)}</Text>,
-              },
-              {
-                title: '',
-                key: 'actions',
-                width: 48,
-                render: (_: unknown, r: (typeof tableRows)[number]) => (
-                  <Tooltip title="Show transactions">
-                    <Button type="text" icon={<UnorderedListOutlined />} onClick={() => showTransactions(r)} />
-                  </Tooltip>
+            activeKey={openGroups}
+            onChange={(keys) => setOpenGroups(Array.isArray(keys) ? keys : [keys])}
+            items={GROUPS.flatMap((g) => {
+              const data = tableRows.filter((r) => r.group === g.key)
+              if (data.length === 0) return []
+              return [{
+                key: g.key,
+                label: `${g.label} (${data.length})`,
+                children: (
+                  <Table
+                    size="small"
+                    rowKey="planId"
+                    dataSource={data}
+                    pagination={data.length > 12 ? { pageSize: 12, showSizeChanger: false } : false}
+                    scroll={{ x: 'max-content' }}
+                    columns={[
+                      { title: budgetKey ? 'Plan' : 'Instance', dataIndex: 'label' },
+                      {
+                        title: 'Interval',
+                        key: 'interval',
+                        render: (_: unknown, r: (typeof data)[number]) =>
+                          r.startDate && r.endDate ? `${dayjs(r.startDate).format('D MMM YYYY')} \u2013 ${dayjs(r.endDate).format('D MMM YYYY')}` : '\u2014',
+                      },
+                      ...g.metrics.map((m) => ({
+                        title: METRIC_TITLE[m],
+                        dataIndex: m,
+                        align: 'right' as const,
+                        render: (v: number) => m === 'delta'
+                          ? <Text strong style={{ color: deltaColor(v) }}>{(v > 0 ? '+' : '') + fmt(v)}</Text>
+                          : fmt(v),
+                      })),
+                      {
+                        title: '',
+                        key: 'actions',
+                        width: 48,
+                        render: (_: unknown, r: (typeof data)[number]) => (
+                          <Tooltip title="Show transactions">
+                            <Button type="text" icon={<UnorderedListOutlined />} onClick={() => showTransactions(r)} />
+                          </Tooltip>
+                        ),
+                      },
+                    ]}
+                  />
                 ),
-              },
-            ]}
+              }]
+            })}
           />
           <Text type="secondary" style={{ fontSize: 11 }}>Projected = actual + still reserved. Delta is positive when better than planned.</Text>
         </Card>
